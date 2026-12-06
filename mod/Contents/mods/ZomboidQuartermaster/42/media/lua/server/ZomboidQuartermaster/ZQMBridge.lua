@@ -113,20 +113,27 @@ function Q.userOf(p)
     return Q.try(function() return p:getUsername() end) or ("player" .. tostring(Q.try(function() return p:getPlayerNum() end) or 0))
 end
 
+-- Expected failures (bad args, no player) are returned, never raised: PZ counts and prints even
+-- pcall-caught errors as red errors. A tool returns Q.reject(msg) to fail a request cleanly.
+local REJECT = {}
+function Q.reject(msg) return setmetatable({ message = tostring(msg) }, REJECT) end
+function Q.isReject(v) return type(v) == "table" and getmetatable(v) == REJECT end
+
+-- -> player | nil, error message
 function Q.player(name)
     local list = Q.players()
     if name == nil or name == "" then
         if #list >= 1 then return list[1] end
-        error("no player in game")
+        return nil, "no player in game"
     end
     name = string.lower(tostring(name))
     for _, p in ipairs(list) do
         if string.lower(Q.userOf(p)) == name or string.lower(Q.charName(p)) == name then return p end
     end
-    error("player not in game: " .. tostring(name))
+    return nil, "player not in game: " .. tostring(name)
 end
 
--- send a command to the Quartermaster client of one player (or everyone)
+-- send a command to the Quartermaster client of one player (or everyone) -> result | nil, error message
 function Q.toClients(command, args, player)
     if isServer() then
         if player then sendServerCommand(player, Q.MODULE, command, args or {})
@@ -134,7 +141,7 @@ function Q.toClients(command, args, player)
     elseif ZQMClient and ZQMClient.onCommand then
         return ZQMClient.onCommand(command, args or {}, player)      -- single player: same Lua state
     else
-        error("Quartermaster client is not loaded")
+        return nil, "Quartermaster client is not loaded"
     end
 end
 
@@ -176,7 +183,8 @@ local function touchSaves(t)
     if not id then return end
     if Q._savesActive == id and t - savesTouched < 60 then return end
     savesTouched = t
-    local doc = J.decode(readFile(SAVES_FILE) or "") or {}
+    local text = readFile(SAVES_FILE)
+    local doc = (text and text:find("%S")) and J.decode(text) or nil
     if type(doc) ~= "table" then doc = {} end
     if type(doc.saves) ~= "table" then doc.saves = {} end
     local e = doc.saves[id]
@@ -256,15 +264,16 @@ local function loadNextReq()
     if v and v > Q.nextReq then Q.nextReq = v end
 end
 
-local function run(req)
+-- -> tool, args | nil, error message (validated before any pcall so bad requests log nothing)
+local function resolve(req)
     local name = req.tool
-    if type(name) ~= "string" then error("request has no 'tool' string") end
+    if type(name) ~= "string" then return nil, "request has no 'tool' string" end
     local tool = Q.tools[name]
-    if not tool then error("unknown tool '" .. name .. "'") end
+    if not tool then return nil, "unknown tool '" .. name .. "'" end
     local args = req.args
     if args == nil then args = {} end
-    if type(args) ~= "table" then error("'args' must be an object") end
-    return tool.fn(args)
+    if type(args) ~= "table" then return nil, "'args' must be an object" end
+    return tool, args
 end
 
 local function respond(n, res)
@@ -290,7 +299,11 @@ local function processOne(n)
         res = { ok = false, error = string.format("stale request (%.0f s old): not executed", started - req.t) }
     else
         Q.stats.requests = Q.stats.requests + 1
-        local ok, result = pcall(run, req)
+        local tool, args = resolve(req)
+        local ok, result
+        if tool then ok, result = pcall(tool.fn, args)      -- pcall only guards against real bugs
+        else ok, result = false, args end
+        if ok and Q.isReject(result) then ok, result = false, result.message end
         if ok then res = { ok = true, result = result }
         else
             Q.stats.errors = Q.stats.errors + 1

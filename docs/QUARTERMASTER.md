@@ -138,5 +138,12 @@ flowchart LR
 - `test_qm_sim.py` runs the five mod files under Lua 5.1 (lupa) in a mock world. That world has a kitchen counter
   with nails, books and tools, a wardrobe that is never opened (the welding-mask trap), a pickup truck bed, and a
   player with nested bags.
+
+  PZ's Kahlua logs an error even when `pcall` catches it: it bumps the red error counter and prints a stack trace
+  to `console.txt`. So every sim test fails if anything was caught on its path. The mod follows three rules:
+  - Expected failures return a value (`nil, msg` or `ZQM.reject(msg)`) rather than raising.
+  - Java collections are read with `size()`/`get()` after `ArrayList.new(coll)`, because Kahlua can't index
+    `HashMap$KeySet` or iterator objects.
+  - Methods are only called where they exist on B42.21.
 - `test_qm_mcp.py` covers the MCP: the fair-play gate, ledger folding and restarts, forgetting, the shopping list and
   tags, loot hints, a stdio round trip against a fake game, `--check`, and the installer.

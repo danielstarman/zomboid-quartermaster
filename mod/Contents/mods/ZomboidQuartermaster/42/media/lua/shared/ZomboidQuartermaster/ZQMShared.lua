@@ -52,8 +52,8 @@ function Q.squareInfo(sq)
     local out = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
     local room = try(function() return sq:getRoom() end)
     if room then
-        out.room = try(function() return room:getName() end)
-            or try(function() return room:getRoomDef():getName() end)
+        local def = room:getRoomDef()
+        out.room = room:getName() or (def and def:getName()) or nil
     end
     local bld = try(function() return sq:getBuilding() end)
     if bld then
@@ -132,9 +132,10 @@ function Q.containerInfo(c, depth)
     if not sq then return nil end
     local objIdx = parent and try(function() return parent:getObjectIndex() end) or -1
     local cIdx = parent and try(function() return parent:getContainerIndex(c) end) or 0
+    local sprite = parent and parent:getSprite()
     local info = { kind = "world", ctype = ctype,
                    key = string.format("w:%d,%d,%d:%s:%d:%d", sq:getX(), sq:getY(), sq:getZ(), ctype, objIdx or -1, cIdx or 0),
-                   sprite = parent and try(function() return parent:getSprite():getName() end) or nil }
+                   sprite = sprite and sprite:getName() or nil }
     return copyLoc(info, Q.squareInfo(sq))
 end
 
@@ -142,7 +143,7 @@ end
 -- literature / recipe status relative to a player (nil fields when not applicable)
 local function literatureInfo(item, player, g)
     if not player then return end
-    if not try(function() return item:IsLiterature() end) then return end
+    if not instanceof(item, "Literature") then return end      -- skill/recipe getters live on Literature
     local ft = g.ft
     local skill = try(function() return item:getSkillTrained() end)
     local pages = try(function() return item:getNumberOfPages() end) or 0

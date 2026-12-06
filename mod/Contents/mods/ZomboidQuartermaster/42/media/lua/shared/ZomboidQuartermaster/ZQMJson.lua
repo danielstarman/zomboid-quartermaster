@@ -204,6 +204,8 @@ end
 
 function J.decode(s)
     if type(s) ~= "string" then return nil, "expected string, got " .. type(s) end
+    -- PZ logs even pcall-caught errors, so the common "no file yet" case must not reach error()
+    if not s:find("%S") then return nil, "empty input" end
     local ok, v, i = pcall(decodeValue, s, 1)
     if not ok then return nil, tostring(v) end
     i = skip(s, i)

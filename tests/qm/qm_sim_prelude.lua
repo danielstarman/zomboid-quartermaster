@@ -19,7 +19,23 @@ function getMyDocumentFolder() return "/home/sim/Zomboid" end
 function getFileSeparator() return "/" end
 local rnd = math.random
 function ZombRand(a, b) if b then return math.floor(a + rnd() * (b - a)) end return math.floor(rnd() * a) end
-function instanceof(o, cls) return type(o) == "table" and o.__class == cls end
+function instanceof(o, cls)
+    if type(o) ~= "table" then return false end
+    local isa = rawget(o, "__isa")
+    return rawget(o, "__class") == cls or (isa ~= nil and isa[cls] == true)
+end
+
+-- PZ's Kahlua logs every error raised inside pcall (red error counter + console.txt stack trace), so a caught
+-- error is still a visible bug. Count them; the tests assert none happen on normal paths.
+SIM.caught = {}
+local rawPcall = pcall
+function pcall(f, ...)
+    local r = { n = 0 }
+    local function pack(...) r.n = select("#", ...); for i = 1, r.n do r[i] = select(i, ...) end end
+    pack(rawPcall(f, ...))
+    if not r[1] then SIM.caught[#SIM.caught + 1] = tostring(r[2]) end
+    return unpack(r, 1, r.n)
+end
 
 Events = setmetatable({}, { __index = function(t, k)
     local e = { fns = {} }
@@ -66,22 +82,49 @@ end
 ModData = { getOrCreate = function(k) SIM.moddata[k] = SIM.moddata[k] or {}; return SIM.moddata[k] end }
 
 ---------------------------------------------------------------- java-ish collections
+-- An object of a class Kahlua does not expose (HashMap$KeySet, HashMap$KeyIterator, ...): any index throws, the
+-- same way Kahlua reports "attempted index: iterator of non-table: []".
+function SIM.opaque(desc, items)
+    local o = { __items = items }
+    return setmetatable(o, {
+        __index = function(_, k) error("attempted index: " .. tostring(k) .. " of non-table: " .. desc) end,
+        __tostring = function() return desc end })
+end
+local function jdesc(t) return "[" .. table.concat(t, ", ") .. "]" end
+-- java.util.ArrayList: size/get/contains (no iterator: the mod must use size/get like vanilla)
 function SIM.jlist(t)
     local copy = {}
     for i, v in ipairs(t or {}) do copy[i] = v end
-    return { size = function() return #copy end, get = function(_, i) return copy[i + 1] end,
+    return { __class = "ArrayList", __items = copy,
+             size = function() return #copy end, get = function(_, i) return copy[i + 1] end,
+             contains = function(_, v)
+                 for _, x in ipairs(copy) do if x == v then return true end end
+                 return false
+             end }
+end
+-- java.util.HashSet: exposed, but its iterator class is not
+function SIM.jset(t)
+    local copy = {}
+    for i, v in ipairs(t or {}) do copy[i] = v end
+    return { __class = "HashSet", __items = copy, size = function() return #copy end,
              contains = function(_, v)
                  for _, x in ipairs(copy) do if x == v then return true end end
                  return false
              end,
-             iterator = function()
-                 local i = 0
-                 return { hasNext = function() return i < #copy end, next = function() i = i + 1; return copy[i] end }
-             end }
+             iterator = function() return SIM.opaque("java.util.HashMap$KeyIterator@1", nil) end }
 end
+-- java.util.HashMap<String, ?>: keySet() is a HashMap$KeySet, which Kahlua cannot index
 function SIM.jmap(keys)
-    return { keySet = function() return SIM.jlist(keys) end, size = function() return #keys end }
+    local copy = {}
+    for i, v in ipairs(keys or {}) do copy[i] = v end
+    return { __class = "HashMap", size = function() return #copy end,
+             keySet = function() return SIM.opaque(jdesc(copy), copy) end }
 end
+ArrayList = { new = function(coll)
+    local src = coll and rawget(coll, "__items")
+    if coll ~= nil and src == nil then error("ArrayList.new: not a collection") end
+    return SIM.jlist(src or {})
+end }
 
 ---------------------------------------------------------------- world
 function SIM.square(x, y, z, room, building, zone)
@@ -89,7 +132,9 @@ function SIM.square(x, y, z, room, building, zone)
     sq.getX = function() return x end
     sq.getY = function() return y end
     sq.getZ = function() return z end
-    sq.getRoom = function() if room then return { getName = function() return room end } end end
+    sq.getRoom = function()
+        if room then return { getName = function() return room end, getRoomDef = function() return nil end } end
+    end
     sq.getBuilding = function()
         if not building then return nil end
         return { getDef = function()
@@ -162,6 +207,7 @@ end
 function SIM.item(spec)
     SIM.nextId = SIM.nextId + 1
     local it = { __class = "InventoryItem", id = SIM.nextId, spec = spec }
+    if spec.skill ~= nil or spec.recipes ~= nil or spec.lit == true then it.__isa = { Literature = true } end
     it.getID = function() return it.id end
     it.getFullType = function() return spec.ft end
     it.getDisplayName = function() return spec.name or spec.ft end
@@ -213,11 +259,11 @@ end
 
 ---------------------------------------------------------------- the player
 PerkFactory = { getPerkName = function(perk) return perk.label end }
-Perks = { None = { id = "None" } }
 local function perk(id, label, parent)
     return { id = id, label = label, parent = parent, getId = function() return id end,
              getParent = function(self) return self.parent end }
 end
+Perks = { None = perk("None", "None", nil) }
 local crafting = perk("Crafting", "Crafting", Perks.None)
 local carpentry = perk("Woodwork", "Carpentry", crafting)
 local mechanics = perk("Mechanics", "Mechanics", crafting)
@@ -258,8 +304,9 @@ function SIM.newPlayer(user, x, y, z)
     p.getWornItems = function()
         local list = {}
         if p.wornBag then
+            -- ItemBodyLocation: no getId(), tostring gives the id
             list[1] = { getItem = function() return p.wornBag end,
-                        getLocation = function() return { getId = function() return "Back" end } end }
+                        getLocation = function() return SIM.opaque("base:back", nil) end }
         end
         return { getItems = function() return SIM.jlist(list) end }
     end
@@ -294,7 +341,7 @@ function SIM.newPlayer(user, x, y, z)
         return SIM.jmap(keys)
     end
     p.getAlreadyReadBook = function() return SIM.jlist(p.books) end
-    p.getReadPrintMedia = function() return SIM.jlist(p.media) end
+    p.getReadPrintMedia = function() return SIM.jset(p.media) end
     p.setHaloNote = function(_, text) p.halo = text end
     return p
 end

@@ -112,7 +112,7 @@ end
 
 function C.callout(a, player)
     player = player or getSpecificPlayer(0)
-    if not player then error("no local player") end
+    if not player then return nil, "no local player" end
     local r, g, b = a.r or 1, a.g or 1, a.b or 1
     if a.kind == "halo" then
         local ok = pcall(HaloTextHelper.addText, player, tostring(a.text), "",

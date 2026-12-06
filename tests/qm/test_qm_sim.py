@@ -58,12 +58,20 @@ class QMSim(unittest.TestCase):
         for rel in FILES:
             with open(os.path.join(LUA, rel), encoding="utf-8") as f:
                 loader(f.read(), "=" + rel)()
+            if rel.endswith("ZQMJson.lua"):
+                # ZQMJson's wide-char probe pcall(string.char, 256) only fails on plain Lua (Kahlua strings are
+                # UTF-16, so it succeeds in game): not a game-side error
+                self.rt.execute("for i = #SIM.caught, 1, -1 do if SIM.caught[i]:find('bad argument #1', 1, true) "
+                                "then table.remove(SIM.caught, i) end end")
         self.g = self.rt.globals()
 
     def tearDown(self):
         out = [self.g.SIM.out[i] for i in range(1, len(self.g.SIM.out) + 1)]
         errors = [l for l in out if "error" in l.lower()]
         self.assertEqual(errors, [], "the mod printed errors (swallowed by pcall)")
+        caught = [self.g.SIM.caught[i] for i in range(1, len(self.g.SIM.caught) + 1)]
+        self.assertEqual(caught, [], "errors caught by pcall (Kahlua still logs these as red errors)")
+
     # --- helpers --------------------------------------------------------------
     def lua(self, code):
         return self.rt.execute(code)
@@ -128,6 +136,53 @@ class QMSim(unittest.TestCase):
         self.lua("ZQM._saveId = nil")
         self.assertEqual(self.lua("return ZQM.saveId()"), sid)
 
+    # --- no red errors on normal paths (Kahlua logs even pcall-caught errors) --------------
+    def test_first_boot_with_missing_or_blank_saves_file(self):
+        self.assertIsNone(self.fs("zqm_saves.json"))
+        self.lua("SIM.tick(1)")
+        sid = self.lua("return ZQM.saveId()")
+        self.assertEqual(json.loads(self.fs("zqm_saves.json"))["active"], sid)
+        for blank in ("", "  \n"):
+            self.g.SIM.fs["zqm_saves.json"] = blank
+            self.lua("ZQM._savesActive = nil; SIM.now = SIM.now + 120; SIM.tick(1)")
+            self.assertEqual(json.loads(self.fs("zqm_saves.json"))["saves"][sid]["world"], "SimWorld")
+        # tearDown: nothing was caught by pcall
+
+    def test_json_decode_blank_input_returns_nil_without_raising(self):
+        for blank in ("", "   ", "\n\t"):
+            self.assertEqual(self.lua("return ZQMJson.decode(%r)" % blank), (None, "empty input"))
+        v, err = self.lua("return ZQMJson.decode('{')")
+        self.assertIsNone(v)
+        self.assertIsInstance(err, str)
+        self.lua("SIM.caught = {}")      # malformed JSON is still reported through the internal pcall
+
+    def test_unexposed_java_collections_are_copied_not_iterated(self):
+        # like Kahlua: HashMap$KeySet / iterator objects cannot be indexed, so coll:iterator() would throw
+        LuaError = lua51.LuaError
+        with self.assertRaises(LuaError):
+            self.lua("return SIM.jmap({'a'}).keySet():iterator()")
+        with self.assertRaises(LuaError):
+            self.lua("return SIM.jset({'a'}):iterator():hasNext()")
+        self.lua("SIM.player.literature = { ['Base.Book_Z'] = true, ['Base.Book_A'] = true }")
+        lean = self.tool("player_snapshot")["knowledge"]
+        self.assertEqual((lean["readLiterature"], lean["readPrintMedia"], lean["readBooks"]), (2, 1, 1))
+        full = self.tool("player_snapshot", {"full": True})["knowledge"]
+        self.assertEqual(full["literature"], ["Base.Book_A", "Base.Book_Z"])
+        self.assertEqual(full["printMedia"], ["Base.Magazine_Fishing_1"])
+
+    def test_rejected_requests_do_not_raise(self):
+        r = self.request(1, "player_snapshot", {"player": "nobody"})
+        self.assertEqual((r["ok"], r["error"]), (False, "player not in game: nobody"))
+        r = self.request(2, "callout", {"kind": "laser"})
+        self.assertEqual(r["error"], "kind must be halo or marker")
+        r = self.request(3, "callout", {"kind": "marker", "x": "east"})
+        self.assertEqual(r["error"], "args.x must be a number; marker needs x and y")
+        r = self.request(4, "callout", {"kind": "halo", "text": 5})
+        self.assertEqual(r["error"], "args.text must be a string; halo needs text")
+        r = self.request(5, "ping", "not an object")
+        self.assertEqual(r["error"], "'args' must be an object")
+        self.assertEqual(self.lua("return ZQM.stats.errors"), 5)
+
     # --- player snapshot ------------------------------------------------------------
     def test_player_snapshot_nested_bags_skills_knowledge(self):
         self.g.SIM.moodles["HUNGRY"] = 2
@@ -158,7 +213,7 @@ class QMSim(unittest.TestCase):
         self.assertEqual(bags["inventory/School Bag/First Aid Kit"]["items"][0], {
             "ft": "Base.Bandage", "name": "Bandage", "n": 2, "w": 0.2})
         self.assertEqual(inv["equipped"]["primary"]["cond"], 90)
-        self.assertEqual(inv["worn"][0]["location"], "Back")
+        self.assertEqual(inv["worn"][0]["location"], "base:back")
 
         k = snap["knowledge"]
         self.assertEqual(k["knownRecipes"], 2)

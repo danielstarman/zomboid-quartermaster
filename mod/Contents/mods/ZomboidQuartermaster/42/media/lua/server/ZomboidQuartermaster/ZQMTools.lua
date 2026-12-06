@@ -13,39 +13,49 @@ local MOODLES = { "ENDURANCE", "TIRED", "HUNGRY", "PANIC", "SICK", "BORED", "UNH
 local STATS = { "HUNGER", "THIRST", "FATIGUE", "ENDURANCE", "PANIC", "STRESS", "BOREDOM", "UNHAPPINESS", "PAIN",
     "SICKNESS", "WETNESS", "TEMPERATURE", "INTOXICATION" }
 
-local function argStr(a, k)
+-- Argument checks append to `bad` instead of calling error(): PZ shows even pcall-caught errors to the player.
+local function argStr(bad, a, k)
     local v = a[k]
     if v == nil or v == "" then return nil end
-    if type(v) ~= "string" then error("args." .. k .. " must be a string") end
+    if type(v) ~= "string" then bad[#bad + 1] = "args." .. k .. " must be a string"; return nil end
     return v
 end
 
-local function argNum(a, k, def, lo, hi)
+local function argNum(bad, a, k, def, lo, hi)
     local v = a[k]
     if v == nil then return def end
     v = tonumber(v)
-    if not v then error("args." .. k .. " must be a number") end
+    if not v then bad[#bad + 1] = "args." .. k .. " must be a number"; return def end
     if lo and v < lo then v = lo end
     if hi and v > hi then v = hi end
     return v
 end
 
--- iterate a java Collection (HashSet / keySet) without relying on Lua's `next`
-local function eachJava(coll, fn)
-    if not coll then return end
-    local it = coll:iterator()
-    while it:hasNext() do fn(it:next()) end
+local function argPlayer(bad, a)
+    local p, err = Q.player(argStr(bad, a, "player"))
+    if not p then bad[#bad + 1] = err end
+    return p
+end
+
+local function rejectBad(bad)
+    if #bad > 0 then return Q.reject(table.concat(bad, "; ")) end
+    return nil
+end
+
+-- Java Set/Map views (HashSet, HashMap$KeySet) and their iterators are not all exposed to Kahlua, so indexing
+-- `:iterator()` throws. Copy into an ArrayList on the Java side first (vanilla ISWorldMap does the same).
+local function javaList(coll)
+    if coll == nil or not ArrayList then return nil end
+    if instanceof(coll, "ArrayList") then return coll end
+    return ArrayList.new(coll)
 end
 
 -- mode: "map" (keys of a HashMap), "set" (HashSet) or "list" (ArrayList)
 local function sortedStrings(coll, mode)
     local out = {}
     if not coll then return out end
-    pcall(function()
-        if mode == "map" then eachJava(coll:keySet(), function(k) out[#out + 1] = tostring(k) end)
-        elseif mode == "set" then eachJava(coll, function(k) out[#out + 1] = tostring(k) end)
-        else each(coll, function(k) out[#out + 1] = tostring(k) end) end
-    end)
+    local list = javaList(mode == "map" and coll:keySet() or coll)
+    each(list, function(k) out[#out + 1] = tostring(k) end)
     table.sort(out)
     return out
 end
@@ -91,8 +101,8 @@ local function traitsOf(p)
     local out = {}
     pcall(function()
         each(p:getCharacterTraits():getKnownTraits(), function(t)
-            local label = try(function() return CharacterTraitDefinition.getCharacterTraitDefinition(t):getLabel() end)
-            out[#out + 1] = { id = tostring(try(function() return t:getName() end) or t), label = label }
+            local def = CharacterTraitDefinition.getCharacterTraitDefinition(t)
+            out[#out + 1] = { id = tostring(t:getName() or t), label = def and def:getLabel() or nil }
         end)
     end)
     return out
@@ -103,8 +113,8 @@ local function moodlesOf(p)
     local m = try(function() return p:getMoodles() end)
     if not m then return out end
     for _, name in ipairs(MOODLES) do
-        local mt = try(function() return MoodleType[name] end)
-        local lvl = mt and try(function() return m:getMoodleLevel(mt) end)
+        local mt = MoodleType[name]
+        local lvl = mt and m:getMoodleLevel(mt)
         if lvl and lvl > 0 then out[name] = lvl end
     end
     return out
@@ -115,7 +125,8 @@ local function statsOf(p)
     local s = try(function() return p:getStats() end)
     if not s then return out end
     for _, name in ipairs(STATS) do
-        local v = try(function() return s:get(CharacterStat[name]) end)
+        local st = CharacterStat[name]
+        local v = st and s:get(st)
         if v then out[name] = round(v, 3) end
     end
     return out
@@ -170,18 +181,21 @@ local function inventoryOf(p)
     local worn = {}
     pcall(function()
         each(p:getWornItems():getItems(), function(w)
-            local item = w:getItem()
-            local e = itemBrief(item)
-            e.location = tostring(try(function() return w:getLocation():getId() end) or try(function() return w:getLocation() end))
-            worn[#worn + 1] = e
+            local e = itemBrief(w:getItem())
+            if e then
+                e.location = tostring(w:getLocation())     -- ItemBodyLocation (no getId)
+                worn[#worn + 1] = e
+            end
         end)
     end)
     local attached = {}
     pcall(function()
         each(p:getAttachedItems(), function(a)
             local e = itemBrief(a:getItem())
-            e.location = tostring(try(function() return a:getLocation() end))
-            attached[#attached + 1] = e
+            if e then
+                e.location = tostring(a:getLocation())
+                attached[#attached + 1] = e
+            end
         end)
     end)
     return {
@@ -204,12 +218,10 @@ local function locationOf(p)
 end
 
 local function knowledgeOf(p, full)
-    local recipes = {}
-    pcall(function() each(p:getKnownRecipes(), function(r) recipes[#recipes + 1] = tostring(r) end) end)
-    table.sort(recipes)
-    local lit = sortedStrings(try(function() return p:getReadLiterature() end), "map")
-    local books = sortedStrings(try(function() return p:getAlreadyReadBook() end), "list")
-    local media = sortedStrings(try(function() return p:getReadPrintMedia() end), "set")
+    local recipes = sortedStrings(p:getKnownRecipes(), "list")
+    local lit = sortedStrings(p:getReadLiterature(), "map")
+    local books = sortedStrings(p:getAlreadyReadBook(), "list")
+    local media = sortedStrings(p:getReadPrintMedia(), "set")
     local out = { knownRecipes = #recipes, readLiterature = #lit, readBooks = #books, readPrintMedia = #media }
     if full then
         out.recipes = J.array(recipes)
@@ -223,7 +235,7 @@ end
 local function profession(p)
     local d = try(function() return p:getDescriptor() end)
     if not d then return nil end
-    local prof = try(function() return d:getCharacterProfession() end) or try(function() return d:getProfession() end)
+    local prof = d:getCharacterProfession()     -- B42: SurvivorDesc has no getProfession()
     return prof and tostring(prof) or nil
 end
 
@@ -288,40 +300,51 @@ Q.tool("tools_list", "Registered game-side tools.", function()
 end)
 
 Q.tool("player_snapshot", "Player: location, body, moodles, skills (level/xp/boost/multiplier), traits, inventory including nested bags, knowledge counts. args {player?, full?} (full lists known recipes and read literature).", function(a)
-    local p = Q.player(argStr(a, "player"))
+    local bad = {}
+    local p = argPlayer(bad, a)
+    if #bad > 0 then return rejectBad(bad) end
     return Q.playerSnapshot(p, a.full == true)
 end)
 
 Q.tool("loot_panel", "Contents of the container selected in the player's loot panel (only what the player is looking at), with carried counts and read/recipe status. args {player?}.", function(a)
-    return Q.lootFor(Q.player(argStr(a, "player")))
+    local bad = {}
+    local p = argPlayer(bad, a)
+    if #bad > 0 then return rejectBad(bad) end
+    return Q.lootFor(p)
 end)
 
 local KINDS = { halo = true, marker = true }
 
 Q.tool("callout", "Show the player a visual hint: kind=halo (text over the head) or marker (ground ring + homing arrow at x,y,z). args {kind, text?, x?, y?, z?, r?, g?, b?, seconds?, player?}.", function(a)
-    local p = Q.player(argStr(a, "player"))
-    local kind = argStr(a, "kind") or "halo"
-    if not KINDS[kind] then error("kind must be halo or marker") end
-    local args = { kind = kind, text = argStr(a, "text"),
-                   r = argNum(a, "r", kind == "halo" and 0.4 or 1.0, 0, 1),
-                   g = argNum(a, "g", kind == "halo" and 1.0 or 0.8, 0, 1),
-                   b = argNum(a, "b", kind == "halo" and 0.4 or 0.0, 0, 1),
-                   seconds = argNum(a, "seconds", kind == "halo" and 0 or 300, 0, 86400) }
+    local bad = {}
+    local p = argPlayer(bad, a)
+    local kind = argStr(bad, a, "kind") or "halo"
+    if not KINDS[kind] then return Q.reject("kind must be halo or marker") end
+    local args = { kind = kind, text = argStr(bad, a, "text"),
+                   r = argNum(bad, a, "r", kind == "halo" and 0.4 or 1.0, 0, 1),
+                   g = argNum(bad, a, "g", kind == "halo" and 1.0 or 0.8, 0, 1),
+                   b = argNum(bad, a, "b", kind == "halo" and 0.4 or 0.0, 0, 1),
+                   seconds = argNum(bad, a, "seconds", kind == "halo" and 0 or 300, 0, 86400) }
     if kind == "marker" then
-        args.x = argNum(a, "x"); args.y = argNum(a, "y"); args.z = argNum(a, "z", 0)
-        if not args.x or not args.y then error("marker needs x and y") end
-        args.x, args.y, args.z = math.floor(args.x), math.floor(args.y), math.floor(args.z)
-        args.size = argNum(a, "size", 1.5, 0.5, 20)
+        args.x = argNum(bad, a, "x"); args.y = argNum(bad, a, "y"); args.z = argNum(bad, a, "z", 0)
+        if not args.x or not args.y then bad[#bad + 1] = "marker needs x and y"
+        else args.x, args.y, args.z = math.floor(args.x), math.floor(args.y), math.floor(args.z) end
+        args.size = argNum(bad, a, "size", 1.5, 0.5, 20)
     elseif not args.text then
-        error("halo needs text")
+        bad[#bad + 1] = "halo needs text"
     end
-    local res = Q.toClients("callout", args, p)
+    if #bad > 0 then return rejectBad(bad) end
+    local res, err = Q.toClients("callout", args, p)
+    if err then return Q.reject(err) end
     return { sent = true, kind = kind, result = res }
 end)
 
 Q.tool("clear_callouts", "Remove every Quartermaster marker for the player. args {player?}.", function(a)
-    local p = Q.player(argStr(a, "player"))
-    local res = Q.toClients("clear", {}, p)
+    local bad = {}
+    local p = argPlayer(bad, a)
+    if #bad > 0 then return rejectBad(bad) end
+    local res, err = Q.toClients("clear", {}, p)
+    if err then return Q.reject(err) end
     return { sent = true, result = res }
 end)
 

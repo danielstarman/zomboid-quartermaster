@@ -2,11 +2,11 @@
 PZ_DIR ?= $(HOME)/.steam/steam/steamapps/common/ProjectZomboid/projectzomboid
 PYTHON ?= python3
 
-.PHONY: test test-lua test-sim test-mcp test-skill luacheck docs reference api-index verify-api-index
+.PHONY: test test-lua test-sim test-mcp test-skill test-qm luacheck docs reference api-index verify-api-index
 
 # Everything offline: Lua syntax, Json unit tests, the single-player simulation, the MCP server against a fake game,
 # and the catalogue/docs consistency checks. Needs `pip install lupa` (or a lua5.1/luajit binary for the Json tests).
-test: luacheck test-lua test-sim test-mcp test-skill
+test: luacheck test-lua test-sim test-mcp test-skill test-qm
 
 luacheck:
 	$(PYTHON) tests/luacheck.py
@@ -20,6 +20,10 @@ test-sim:
 
 test-mcp:
 	$(PYTHON) -m unittest discover -s tests/mcp -q
+
+# Zomboid Quartermaster: the mod in a simulated world (needs lupa), its MCP server, ledger and installer.
+test-qm:
+	$(PYTHON) -m unittest discover -s tests/qm -q
 
 # The skill: frontmatter, links, every ```lua block compiles under Lua 5.1, tool calls match the catalogue,
 # the generated API reference is current (tools/gen_api_reference.py --check).

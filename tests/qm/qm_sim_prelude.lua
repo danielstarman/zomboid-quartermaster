@@ -1,0 +1,383 @@
+-- Mock of the Project Zomboid globals the Zomboid Quartermaster mod touches, for offline tests under a standalone
+-- Lua 5.1 (tests/qm/test_qm_sim.py). Single-player semantics: isClient()/isServer() are false and the client and
+-- server halves share this Lua state. Every container counts reads of its items (c.reads) so the tests can prove
+-- the mod never looks inside containers the player has not opened.
+SIM = { fs = {}, out = {}, now = 1000, wh = 100.0, moddata = {}, squares = {}, nextId = 0, halos = {}, markers = {},
+        moodles = {}, stats = {}, sent = {} }
+local LUA_PREFIX = "/home/sim/Zomboid/Lua/"
+
+function print(...)
+    local t = {}
+    for i = 1, select("#", ...) do t[#t + 1] = tostring(select(i, ...)) end
+    SIM.out[#SIM.out + 1] = table.concat(t, "\t")
+end
+function require() end
+function isClient() return false end
+function isServer() return false end
+function getTimestampMs() return SIM.now * 1000 end
+function getMyDocumentFolder() return "/home/sim/Zomboid" end
+function getFileSeparator() return "/" end
+local rnd = math.random
+function ZombRand(a, b) if b then return math.floor(a + rnd() * (b - a)) end return math.floor(rnd() * a) end
+function instanceof(o, cls) return type(o) == "table" and o.__class == cls end
+
+Events = setmetatable({}, { __index = function(t, k)
+    local e = { fns = {} }
+    e.Add = function(f) e.fns[#e.fns + 1] = f end
+    e.Remove = function(f) for i, g in ipairs(e.fns) do if g == f then table.remove(e.fns, i); return end end end
+    rawset(t, k, e)
+    return e
+end })
+function SIM.fire(ev, ...) for _, f in ipairs(Events[ev].fns) do f(...) end end
+function SIM.tick(n, dt)
+    for _ = 1, n or 1 do
+        SIM.now = SIM.now + (dt or 0.1)
+        SIM.fire("OnTick")
+    end
+end
+
+-- files in the Lua dir (getFileWriter refuses names that are not .txt/.json/.log, like 42.21)
+function getFileWriter(name, create, append)
+    if not (name:match("%.txt$") or name:match("%.json$") or name:match("%.log$")) then return nil end
+    local w = { buf = {} }
+    function w:write(s) self.buf[#self.buf + 1] = s end
+    function w:close()
+        local s = table.concat(self.buf)
+        if append then SIM.fs[name] = (SIM.fs[name] or "") .. s else SIM.fs[name] = s end
+    end
+    return w
+end
+function getFileReader(name, create)
+    local s = SIM.fs[name]
+    if not s then if create then SIM.fs[name] = ""; s = "" else return nil end end
+    local lines, i = {}, 0
+    for l in (s .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = l end
+    if s:sub(-1) == "\n" then lines[#lines] = nil end
+    local r = {}
+    function r:readLine() i = i + 1; return lines[i] end
+    function r:close() end
+    return r
+end
+function fileExists(path)
+    if path:sub(1, #LUA_PREFIX) ~= LUA_PREFIX then error("fileExists needs an absolute Lua-dir path: " .. path) end
+    return SIM.fs[path:sub(#LUA_PREFIX + 1)] ~= nil
+end
+
+ModData = { getOrCreate = function(k) SIM.moddata[k] = SIM.moddata[k] or {}; return SIM.moddata[k] end }
+
+---------------------------------------------------------------- java-ish collections
+function SIM.jlist(t)
+    local copy = {}
+    for i, v in ipairs(t or {}) do copy[i] = v end
+    return { size = function() return #copy end, get = function(_, i) return copy[i + 1] end,
+             contains = function(_, v)
+                 for _, x in ipairs(copy) do if x == v then return true end end
+                 return false
+             end,
+             iterator = function()
+                 local i = 0
+                 return { hasNext = function() return i < #copy end, next = function() i = i + 1; return copy[i] end }
+             end }
+end
+function SIM.jmap(keys)
+    return { keySet = function() return SIM.jlist(keys) end, size = function() return #keys end }
+end
+
+---------------------------------------------------------------- world
+function SIM.square(x, y, z, room, building, zone)
+    local sq = { __class = "IsoGridSquare" }
+    sq.getX = function() return x end
+    sq.getY = function() return y end
+    sq.getZ = function() return z end
+    sq.getRoom = function() if room then return { getName = function() return room end } end end
+    sq.getBuilding = function()
+        if not building then return nil end
+        return { getDef = function()
+            return { getIDString = function() return building.id end, getX = function() return building.x end,
+                     getY = function() return building.y end, getW = function() return building.w end,
+                     getH = function() return building.h end }
+        end }
+    end
+    sq.getZoneType = function() return zone end
+    sq.canReachTo = function() return true end
+    SIM.squares[x .. "," .. y .. "," .. z] = sq
+    return sq
+end
+function getCell()
+    return { getGridSquare = function(_, x, y, z) return SIM.squares[x .. "," .. y .. "," .. z] end }
+end
+
+function SIM.container(ctype, items, capacity)
+    local c = { __class = "ItemContainer", ctype = ctype, list = {}, reads = 0 }
+    c.getType = function() return c.ctype end
+    c.getItems = function() c.reads = c.reads + 1; return SIM.jlist(c.list) end
+    c.getCharacter = function() return c.character end
+    c.getVehiclePart = function() return c.part end
+    c.getContainingItem = function() return c.holder end
+    c.getParent = function() return c.parent end
+    c.getSourceGrid = function() return c.sq end
+    c.getCapacity = function() return capacity or 20 end
+    c.getMaxWeight = function() return capacity or 20 end
+    c.getContentsWeight = function()
+        local w = 0
+        for _, it in ipairs(c.list) do w = w + it.getActualWeight() end
+        return w
+    end
+    for _, it in ipairs(items or {}) do SIM.put(c, it) end
+    return c
+end
+function SIM.put(c, it) c.list[#c.list + 1] = it; it.container = c; return it end
+function SIM.take(c, it)
+    for i, v in ipairs(c.list) do if v == it then table.remove(c.list, i); it.container = nil; return it end end
+end
+
+-- furniture with a container on a square
+function SIM.furniture(sq, ctype, items, sprite, objIdx)
+    local c = SIM.container(ctype, items)
+    local obj = { __class = "IsoObject" }
+    obj.getSquare = function() return sq end
+    obj.getObjectIndex = function() return objIdx or 1 end
+    obj.getContainerIndex = function() return 0 end
+    obj.getSprite = function() return { getName = function() return sprite or "furniture_01_0" end } end
+    c.parent = obj
+    return c
+end
+
+function SIM.vehicle(sq, sqlId, script)
+    local veh = { __class = "BaseVehicle" }
+    veh.getSqlId = function() return sqlId end
+    veh.getScriptName = function() return script end
+    veh.getSquare = function() return sq end
+    veh.getId = function() return sqlId end
+    return veh
+end
+function SIM.vehiclePart(veh, partId, ctype, items)
+    local c = SIM.container(ctype, items)
+    c.part = { getVehicle = function() return veh end, getId = function() return partId end }
+    c.parent = veh
+    return c
+end
+
+---------------------------------------------------------------- items
+function SIM.item(spec)
+    SIM.nextId = SIM.nextId + 1
+    local it = { __class = "InventoryItem", id = SIM.nextId, spec = spec }
+    it.getID = function() return it.id end
+    it.getFullType = function() return spec.ft end
+    it.getDisplayName = function() return spec.name or spec.ft end
+    it.getDisplayCategory = function() return spec.cat end
+    it.getCategory = function() return spec.cat end
+    it.getActualWeight = function() return spec.w or 0.1 end
+    it.getConditionMax = function() return spec.condMax or 0 end
+    it.getCondition = function() return spec.cond or spec.condMax or 0 end
+    it.isBroken = function() return spec.broken == true end
+    it.IsDrainable = function() return spec.maxUses ~= nil end
+    it.getCurrentUses = function() return spec.uses end
+    it.getMaxUses = function() return spec.maxUses end
+    it.IsFood = function() return spec.food ~= nil end
+    it.isRotten = function() return spec.food ~= nil and spec.food.rotten == true end
+    it.isFrozen = function() return spec.food ~= nil and spec.food.frozen == true end
+    it.getAge = function() return spec.food and spec.food.age or 0 end
+    it.getOffAge = function() return spec.food and spec.food.off or 0 end
+    it.getOffAgeMax = function() return spec.food and spec.food.offMax or 0 end
+    it.getMaxAmmo = function() return spec.maxAmmo or 0 end
+    it.getCurrentAmmoCount = function() return spec.ammo or 0 end
+    it.IsLiterature = function() return spec.skill ~= nil or spec.recipes ~= nil or spec.lit == true end
+    it.getSkillTrained = function() return spec.skill end
+    it.getNumberOfPages = function() return spec.pages or 0 end
+    it.getLvlSkillTrained = function() return spec.lvl or 1 end
+    it.getMaxLevelTrained = function() return spec.maxLvl or 2 end
+    it.getLearnedRecipes = function() if spec.recipes then return SIM.jlist(spec.recipes) end end
+    it.IsInventoryContainer = function() return it.inv ~= nil end
+    it.getInventory = function() return it.inv end
+    it.getWorldItem = function() return it.worldItem end
+    it.getContainer = function() return it.container end
+    it.getAttachedSlot = function() return spec.attachedSlot or -1 end
+    if spec.bag then
+        it.inv = SIM.container(spec.bag, spec.items, spec.capacity)
+        it.inv.holder = it
+    end
+    return it
+end
+function SIM.items(n, spec)
+    local out = {}
+    for i = 1, n do out[i] = SIM.item(spec) end
+    return out
+end
+-- an item lying on a square (part of the loot panel's floor container)
+function SIM.dropped(sq, spec)
+    local it = SIM.item(spec)
+    it.worldItem = { getSquare = function() return sq end }
+    return it
+end
+
+---------------------------------------------------------------- the player
+PerkFactory = { getPerkName = function(perk) return perk.label end }
+Perks = { None = { id = "None" } }
+local function perk(id, label, parent)
+    return { id = id, label = label, parent = parent, getId = function() return id end,
+             getParent = function(self) return self.parent end }
+end
+local crafting = perk("Crafting", "Crafting", Perks.None)
+local carpentry = perk("Woodwork", "Carpentry", crafting)
+local mechanics = perk("Mechanics", "Mechanics", crafting)
+PerkFactory.PerkList = SIM.jlist({ Perks.None, crafting, carpentry, mechanics })
+MoodleType = setmetatable({}, { __index = function(_, k) return k end })
+CharacterStat = setmetatable({}, { __index = function(_, k) return k end })
+CharacterTraitDefinition = { getCharacterTraitDefinition = function(t) return { getLabel = function() return t.label end } end }
+
+function SIM.newPlayer(user, x, y, z)
+    local p = { __class = "IsoGameCharacter", user = user, x = x, y = y, z = z,
+                levels = { Woodwork = 3, Mechanics = 1 }, xp = { Woodwork = 180.5, Mechanics = 20 },
+                boosts = { Woodwork = 2 }, mults = { Mechanics = 1.5 },
+                recipes = { "Make Metal Walls", "Basic Mechanics" }, readPages = {}, literature = {},
+                books = { "Base.BookCarpentry1" }, media = { "Base.Magazine_Fishing_1" },
+                traits = { { name = "Handy", label = "Handy" }, { name = "Organized", label = "Organized" } } }
+    local inv = SIM.container("none", {}, 15)
+    inv.character = p
+    p.inv = inv
+    p.getUsername = function() return p.user end
+    p.getPlayerNum = function() return 0 end
+    p.getX = function() return p.x end
+    p.getY = function() return p.y end
+    p.getZ = function() return p.z end
+    p.isDead = function() return false end
+    p.isAsleep = function() return false end
+    p.getCurrentSquare = function() return SIM.squares[p.x .. "," .. p.y .. "," .. p.z] end
+    p.getVehicle = function() return p.vehicle end
+    p.getDescriptor = function()
+        return { getForename = function() return "Kate" end, getSurname = function() return "Bishop" end,
+                 getCharacterProfession = function() return "carpenter" end }
+    end
+    p.getHoursSurvived = function() return 123.45 end
+    p.getZombieKills = function() return 42 end
+    p.getInventory = function() return p.inv end
+    p.getPrimaryHandItem = function() return p.primary end
+    p.getSecondaryHandItem = function() return p.secondary end
+    p.isEquipped = function(_, item) return item == p.wornBag end
+    p.getWornItems = function()
+        local list = {}
+        if p.wornBag then
+            list[1] = { getItem = function() return p.wornBag end,
+                        getLocation = function() return { getId = function() return "Back" end } end }
+        end
+        return { getItems = function() return SIM.jlist(list) end }
+    end
+    p.getAttachedItems = function() return SIM.jlist({}) end
+    p.getXp = function()
+        return { getXP = function(_, pk) return p.xp[pk.id] or 0 end,
+                 getPerkBoost = function(_, pk) return p.boosts[pk.id] or 0 end,
+                 getMultiplier = function(_, pk) return p.mults[pk.id] or 0 end }
+    end
+    p.getPerkLevel = function(_, pk) return p.levels[pk.id] or 0 end
+    p.getCharacterTraits = function()
+        local list = {}
+        for i, t in ipairs(p.traits) do list[i] = { getName = function() return t.name end, label = t.label } end
+        return { getKnownTraits = function() return SIM.jlist(list) end }
+    end
+    p.getMoodles = function() return { getMoodleLevel = function(_, mt) return SIM.moodles[mt] or 0 end } end
+    p.getStats = function() return { get = function(_, s) return SIM.stats[s] end } end
+    p.getBodyDamage = function()
+        return { getOverallBodyHealth = function() return 87.25 end, IsInfected = function() return false end,
+                 getNumPartsBleeding = function() return 0 end }
+    end
+    p.getKnownRecipes = function() return SIM.jlist(p.recipes) end
+    p.isRecipeKnown = function(_, r)
+        for _, k in ipairs(p.recipes) do if k == r then return true end end
+        return false
+    end
+    p.getAlreadyReadPages = function(_, ft) return p.readPages[ft] or 0 end
+    p.isLiteratureRead = function(_, ft) return p.literature[ft] == true end
+    p.getReadLiterature = function()
+        local keys = {}
+        for k in pairs(p.literature) do keys[#keys + 1] = k end
+        return SIM.jmap(keys)
+    end
+    p.getAlreadyReadBook = function() return SIM.jlist(p.books) end
+    p.getReadPrintMedia = function() return SIM.jlist(p.media) end
+    p.setHaloNote = function(_, text) p.halo = text end
+    return p
+end
+function getSpecificPlayer(i) if i == 0 then return SIM.player end end
+function getPlayer() return SIM.player end
+function getNumActivePlayers() return 1 end
+function getOnlinePlayers() return nil end
+function sendClientCommand(p, module, cmd, args) SIM.sent[#SIM.sent + 1] = { module = module, cmd = cmd, args = args } end
+function sendServerCommand() error("sendServerCommand must not be called in single player") end
+
+function getGameTime()
+    return { getWorldAgeHours = function() return SIM.wh end, getTimeOfDay = function() return 9.5 end,
+             getDay = function() return 8 end, getMonth = function() return 6 end, getYear = function() return 1993 end }
+end
+function getWorld()
+    return { getWorld = function() return "SimWorld" end, getGameMode = function() return "Apocalypse" end }
+end
+
+---------------------------------------------------------------- loot panel (ISInventoryPage)
+SIM.loot = { isCollapsed = false, visible = true, inventoryPane = { inventory = nil }, backpacks = {}, title = "Loot" }
+SIM.loot.getIsVisible = function() return SIM.loot.visible end
+function getPlayerLoot(num) if num == 0 then return SIM.loot end end
+-- show `containers` as the loot panel's buttons and select the first (or `selected`)
+function SIM.show(containers, selected)
+    SIM.loot.backpacks = {}
+    for i, c in ipairs(containers) do SIM.loot.backpacks[i] = { inventory = c, name = c.ctype } end
+    SIM.loot.inventoryPane.inventory = selected or containers[1]
+end
+function SIM.hide() SIM.loot.inventoryPane.inventory = nil; SIM.loot.backpacks = {} end
+
+---------------------------------------------------------------- callouts
+HaloTextHelper = { addText = function(p, text) SIM.halos[#SIM.halos + 1] = text end }
+function getWorldMarkers()
+    local wm = {}
+    wm.addPlayerHomingPoint = function(_, p, x, y)
+        local m = { kind = "homing", x = x, y = y }
+        SIM.markers[#SIM.markers + 1] = m
+        return m
+    end
+    wm.addGridSquareMarker = function(_, sq, r, g, b, outline, size)
+        local m = { kind = "ring", x = sq:getX(), y = sq:getY(), size = size }
+        SIM.markers[#SIM.markers + 1] = m
+        return m
+    end
+    local function remove(_, m)
+        for i, v in ipairs(SIM.markers) do if v == m then table.remove(SIM.markers, i); return end end
+    end
+    wm.removeHomingPoint = remove
+    wm.removeGridSquareMarker = remove
+    return wm
+end
+
+---------------------------------------------------------------- a small world for the tests
+-- A house with a kitchen counter (crate of nails + book), a bedroom wardrobe never opened (the trap), a truck outside,
+-- and the player standing in the kitchen carrying a backpack with a pouch inside.
+function SIM.setupWorld()
+    local house = { id = "b17", x = 10, y = 20, w = 12, h = 10 }
+    SIM.kitchen = SIM.square(12, 22, 0, "kitchen", house, "TownZone")
+    SIM.square(13, 22, 0, "kitchen", house, "TownZone")
+    SIM.bedroom = SIM.square(18, 25, 0, "bedroom", house, "TownZone")
+    SIM.street = SIM.square(30, 22, 0, nil, nil, "TownZone")
+    SIM.counter = SIM.furniture(SIM.kitchen, "counter", {}, "fixtures_counters_01_0", 2)
+    for _, it in ipairs(SIM.items(12, { ft = "Base.Nails", name = "Nails", cat = "Material", w = 0.01 })) do SIM.put(SIM.counter, it) end
+    SIM.put(SIM.counter, SIM.item({ ft = "Base.BookCarpentry2", name = "Carpentry for Intermediates", cat = "SkillBook",
+                                    skill = "Carpentry", pages = 260, lvl = 3, maxLvl = 4 }))
+    SIM.put(SIM.counter, SIM.item({ ft = "Base.BookCarpentry1", name = "Carpentry for Beginners", cat = "SkillBook",
+                                    skill = "Carpentry", pages = 220, lvl = 1, maxLvl = 2 }))
+    SIM.put(SIM.counter, SIM.item({ ft = "Base.MagazineWelding1", name = "Welding Magazine", cat = "Literature",
+                                    recipes = { "Make Metal Walls", "Make Metal Roof" } }))
+    SIM.put(SIM.counter, SIM.item({ ft = "Base.Hammer", name = "Hammer", cat = "Tool", condMax = 10, cond = 2 }))
+    SIM.put(SIM.counter, SIM.item({ ft = "Base.Bread", name = "Bread", cat = "Food", food = { rotten = true } }))
+    SIM.put(SIM.counter, SIM.item({ ft = "Base.PropaneTank", name = "Propane Tank", cat = "Material", maxUses = 10, uses = 4 }))
+    SIM.wardrobe = SIM.furniture(SIM.bedroom, "wardrobe", { SIM.item({ ft = "Base.WeldingMask", name = "Welding Mask" }) })
+    SIM.truck = SIM.vehicle(SIM.street, 12, "Base.PickUpTruck")
+    SIM.truckBed = SIM.vehiclePart(SIM.truck, "TruckBed", "TruckBed", { SIM.item({ ft = "Base.Sheet", name = "Sheet" }) })
+
+    SIM.player = SIM.newPlayer("survivor", 12, 22, 0)
+    SIM.pouch = SIM.item({ ft = "Base.FirstAidKit", name = "First Aid Kit", bag = "FirstAidKit",
+                           items = { SIM.item({ ft = "Base.Bandage", name = "Bandage" }), SIM.item({ ft = "Base.Bandage", name = "Bandage" }) } })
+    SIM.backpack = SIM.item({ ft = "Base.Bag_Schoolbag", name = "School Bag", bag = "Bag_Schoolbag",
+                              items = { SIM.pouch, SIM.item({ ft = "Base.Nails", name = "Nails", w = 0.01 }) } })
+    SIM.put(SIM.player.inv, SIM.backpack)
+    SIM.player.wornBag = SIM.backpack
+    SIM.player.primary = SIM.put(SIM.player.inv, SIM.item({ ft = "Base.Crowbar", name = "Crowbar", condMax = 20, cond = 18 }))
+    SIM.put(SIM.player.inv, SIM.item({ ft = "Base.Nails", name = "Nails", w = 0.01 }))
+end

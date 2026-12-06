@@ -1,0 +1,142 @@
+# Zomboid Quartermaster
+
+A fair-play co-pilot for Project Zomboid (Build 42.21). The assistant reads what the player can already see and
+remembers it, so it can answer things like *"where did I see a welding mask?"*, *"how many nails are at the base?"*,
+*"is this book worth keeping?"*, and keep a shopping list for the next supply run.
+
+It is a separate mod (`ZomboidQuartermaster`) and a separate stdio MCP server (`quartermaster_mcp.py`, Python
+standard library only). It shares no files, ModData or commands with the upstream `ZomboidMCP` mod, so you can
+install both side by side.
+
+## Fair play
+
+- **Memory only.** The mod records a container only when it is the **selected, visible, expanded** container in the
+  player's loot panel: furniture, a vehicle part (trunk, glove box, seats), a bag on the floor, or the floor itself.
+  Containers you only walk past are never read, even when their chunk is loaded. The player's own inventory, nested
+  bags included, is read on request.
+- **No cheats.** The game side has only read-only tools plus on-screen hints: `ping`, `status`, `tools_list`,
+  `player_snapshot`, `loot_panel`, `callout` and `clear_callouts`. It has no Lua execution, spawning, teleporting,
+  editing or god mode.
+- **Fixed allowlist.** The MCP lists exactly the 16 `qm_*` tools below. Any other name, including upstream tool names
+  such as `run_lua_server`, is rejected before it reaches the game. Unknown arguments are rejected too.
+- **No unsafe mode.** v1 has no opt-in flag for upstream tools. If you want them, run the upstream ZomboidMCP server
+  as a separate MCP.
+
+## Tools
+
+| Tool | Needs the game | What it does |
+|---|---|---|
+| `qm_status` | no | Bridge state, active save, player position and ledger counts. |
+| `qm_player` | yes | Location (room, building, zone, base tags), body, moodles and stats, skills (level, XP, boost, multiplier), traits, and inventory with nested bags plus worn and attached items. `full=true` adds known recipes and read books, magazines and media. |
+| `qm_loot` | yes | The loot panel's selected container. Each item group is annotated with its carried count, base stock, any shopping-list match, read and recipe status, and hints. Use it for "keep or junk?". |
+| `qm_find` | no | Where has the player seen an item? Results are sorted by distance when the game is running. |
+| `qm_stock` | no | Item totals in one tag, or in every base and stash tag (`tag="bases"`). |
+| `qm_containers` | no | Known containers, filtered by tag, distance or contents. `key=` returns one container in full. |
+| `qm_ledger_summary` | no | Containers and items per kind and per tag. |
+| `qm_forget` | no | Drop a container (destroyed, or a bag that moved) until it is seen again, or `all=true`. |
+| `qm_shopping_list` | no | Wanted items with base stock, carried count (game running), what's missing and where else each was seen. |
+| `qm_shopping_set` | no | `add` / `update` / `remove` / `clear`. Items can be a fullType or words, with `want`, `note` and `priority`. |
+| `qm_tags` / `qm_tag_set` / `qm_tag_remove` | no* | Tag bases, stashes, buildings, points of interest and areas, as circles or rectangles. `base` and `stash` count as stock. *A tag defaults to the player's position, which needs the game running. |
+| `qm_callout` | yes | `halo` shows text over the player's head. `marker` adds a ground ring plus a homing arrow at x,y,z, a tag or a container key. |
+| `qm_clear_callouts` | yes | Remove the markers. |
+| `qm_saves` | no | Saves the mod has seen. `use=<id>` browses another save offline; `use="auto"` follows the game again. |
+
+## Install
+
+From a checkout of this repository (Python 3.8 or newer, no packages needed):
+
+```sh
+# 1. copy the mod into the game's local mods folder (default ~/Zomboid/mods; --dry-run shows what it would do)
+python mod/Contents/mods/ZomboidQuartermaster/mcp/install.py
+#    options: --mods-dir <dir> (or ZQM_MODS_DIR), --link (symlink instead of copy), --uninstall
+
+# 2. check the MCP server (works with the game closed; exit 0 = ready)
+python mod/Contents/mods/ZomboidQuartermaster/mcp/quartermaster_mcp.py --check
+```
+
+The installer prints, but never writes, the MCP registration for your machine. For GitHub Copilot CLI, add this
+entry to `mcpServers` in `~/.copilot/mcp-config.json`, with absolute paths:
+
+```json
+"zomboid-quartermaster": {
+  "type": "local",
+  "command": "python",
+  "args": ["<checkout>/mod/Contents/mods/ZomboidQuartermaster/mcp/quartermaster_mcp.py"],
+  "tools": ["*"]
+}
+```
+
+For Claude Code:
+`claude mcp add -s user zomboid-quartermaster -- python <checkout>/mod/Contents/mods/ZomboidQuartermaster/mcp/quartermaster_mcp.py`.
+
+Then enable **Zomboid Quartermaster** in the save's mod list. If your game data isn't in `~/Zomboid`, pass
+`--lua-dir <Zomboid/Lua>` or set `ZQM_LUA_DIR`, or keep it in a local `--env-file`. Never commit that file.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Game["Project Zomboid (one Lua state in single player)"]
+    C[ZQMClient.lua<br>polls the loot panel every 0.5 s<br>draws halos and markers]
+    B[ZQMBridge.lua<br>request loop, observation log,<br>status heartbeat]
+    T[ZQMTools.lua<br>player_snapshot, loot_panel, callout]
+  end
+  C -- "selected container view" --> B
+  B --> T
+  subgraph Lua["~/Zomboid/Lua"]
+    O[(zqm_obs_&lt;save&gt;.log)]
+    S[zqm_status.json / zqm_saves.json]
+    R[zqm_req_n.json / zqm_res_n.json]
+    Q[(zqm_qm_&lt;save&gt;.json)]
+  end
+  B --> O & S
+  R <--> B
+  M[quartermaster_mcp.py<br>zqm_ledger.py, zqm_bridge.py] --> R
+  O & S --> M
+  M <--> Q
+```
+
+- **Seen-container ledger.** `ZQMClient` checks the loot panel twice a second. When the selected container's contents
+  stay unchanged for two polls (three in multiplayer, eight for an empty container), the bridge appends one JSON line
+  to `zqm_obs_<saveId>.log`. That line holds the key, kind, container type, room, building, x/y/z (or the vehicle id
+  and part), the grouped items, the wall time and the world hours. Identical views aren't written again. In the
+  ledger the latest line per key wins, and an empty floor square drops out.
+- **Container keys.**
+  - `w:x,y,z:ctype:objIdx:cIdx`: furniture.
+  - `v:s<sqlId>:<partId>`: a vehicle part.
+  - `i:<itemId>`: a bag on the floor or inside another container.
+  - `f:x,y,z`: the floor.
+
+  Bags the player carries are part of the inventory, not the ledger.
+- **Item groups.** Items are grouped by fullType. Each group carries a count and category, plus condition (minimum,
+  broken count), drainable uses, food freshness (rotten, stale, frozen), ammo, skill-book levels and pages, and
+  recipe counts.
+- **Saves.** On first load the mod gives each save a random id (`q<time><rand>`) and stores it in the save's ModData.
+  The world name goes only into the local `zqm_saves.json`. The MCP follows the save that's running, or the last one
+  played; `--save` / `ZQM_SAVE` pins one.
+- **Requests.** Live tools write `zqm_req_<n>.json`, and the bridge answers with `zqm_res_<n>.json` (always
+  newline-terminated). `zqm_status.json` is the heartbeat; the game counts as running while it's under 6 s old.
+  The MCP folds the log incrementally, so it reads only new bytes and waits for a partial last line to complete.
+- **MCP-owned state.** The shopping list, tags and forgotten keys are in `zqm_qm_<saveId>.json`. The game never
+  writes that file.
+
+## Limitations
+
+- Single player is the main target. Multiplayer is best effort: each client pushes its view to the server, and the
+  server records it.
+- A ledger entry is a snapshot. Moving a bag or driving a car away doesn't move its entry. Look at it again, or use
+  `qm_forget`.
+- The ledger only knows what the loot panel showed. Items moved by other players, or containers changed while you
+  weren't looking, update only when you look again.
+- Moodle and stat names come from the B42.21 `MoodleType` / `CharacterStat` enums. Anything the game doesn't expose
+  is left out.
+
+## Tests
+
+`make test-qm` runs `tests/qm/`:
+
+- `test_qm_sim.py` runs the five mod files under Lua 5.1 (lupa) in a mock world. That world has a kitchen counter
+  with nails, books and tools, a wardrobe that is never opened (the welding-mask trap), a pickup truck bed, and a
+  player with nested bags.
+- `test_qm_mcp.py` covers the MCP: the fair-play gate, ledger folding and restarts, forgetting, the shopping list and
+  tags, loot hints, a stdio round trip against a fake game, `--check`, and the installer.

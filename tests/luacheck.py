@@ -5,7 +5,7 @@ from lupa import lua51
 rt = lua51.LuaRuntime()
 check = rt.eval("function(s, n) local f, e = loadstring(s, n) return f ~= nil, e end")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-files = sys.argv[1:] or sorted(glob.glob(os.path.join(ROOT, "mod/Contents/mods/ZomboidMCP/42/media/lua/**/*.lua"), recursive=True) + glob.glob(os.path.join(ROOT, "dev/**/*.lua"), recursive=True))
+files = sys.argv[1:] or sorted(glob.glob(os.path.join(ROOT, "mod/Contents/mods/*/42/media/lua/**/*.lua"), recursive=True) + glob.glob(os.path.join(ROOT, "dev/**/*.lua"), recursive=True) + glob.glob(os.path.join(ROOT, "tests/qm/*.lua")))
 bad = 0
 for f in files:
     ok, err = check(open(f).read(), "=" + f)

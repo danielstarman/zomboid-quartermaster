@@ -13,6 +13,21 @@ screen apps and a handbook skill that teaches Claude the engine.
 Version 0.3.1, for Build 42.21. Steam Workshop item
 [3810456179](https://steamcommunity.com/sharedfiles/filedetails/?id=3810456179).
 
+## Zomboid Quartermaster (this fork)
+
+This fork adds **Zomboid Quartermaster**, a separate, fair-play co-pilot mod plus a stdio MCP server. It remembers
+every container you open in the loot panel, and only those, so it can answer *"where did I see a welding mask?"*,
+*"how many nails are at base?"*, *"keep or junk?"* and keep a per-save shopping list, base tags and on-screen
+markers. It reads your character (nested bags, skills, traits, moodles, known recipes, read books), never runs Lua,
+spawns or peeks, and exposes only 16 read-only `qm_*` tools. It installs alongside Zomboid MCP without conflicts.
+
+```sh
+python mod/Contents/mods/ZomboidQuartermaster/mcp/install.py            # copy the mod to ~/Zomboid/mods; prints MCP setup
+python mod/Contents/mods/ZomboidQuartermaster/mcp/quartermaster_mcp.py --check
+```
+
+Details, tools and the fair-play model: [docs/QUARTERMASTER.md](docs/QUARTERMASTER.md).
+
 ## Showcase
 
 Every scene below is a Lua file in [examples/](examples/) started with one tool call (`scene_start` / `app_start`),
@@ -104,6 +119,7 @@ flowchart LR
 
 ## Docs
 
+- [docs/QUARTERMASTER.md](docs/QUARTERMASTER.md): the Zomboid Quartermaster mod and MCP (tools, install, ledger).
 - [docs/TOOLS.md](docs/TOOLS.md): every MCP tool with its arguments (generated).
 - [docs/PROTOCOL.md](docs/PROTOCOL.md): the file protocol between the MCP and the server, and the server to client
   messages.
@@ -146,12 +162,15 @@ flowchart LR
 - `tests/`: offline tests (below); `tests/live/` holds read-only smoke tests against a real server.
 - `dev/`: `ZMCPDev`, a local-only exec-watcher mod for single-player testing. `art/`: sample art, a verified `.x`
   mesh and the showcase captures. `spikes/`: the experiments that established the pipeline.
+- `mod/Contents/mods/ZomboidQuartermaster/`: the Quartermaster mod (`42/media/lua/*/ZomboidQuartermaster/ZQM*.lua`)
+  and its MCP server, ledger and installer (`mcp/`); tests in `tests/qm/`.
 
 ## Development
 
 - `make test` runs everything offline: Lua syntax (`tests/luacheck.py`), the Json tests under Lua 5.1, the
   single-player simulation of the whole mod and the scene examples (`tests/sim/`), the MCP server against a fake game
-  plus catalogue and docs checks (`tests/mcp/`), and the skill checks (`tests/skill/`). Needs `pip install lupa` (a
+  plus catalogue and docs checks (`tests/mcp/`), the skill checks (`tests/skill/`), and the Quartermaster mod
+  simulation, MCP, ledger and installer tests (`tests/qm/`, also `make test-qm`). Needs `pip install lupa` (a
   `lua5.1` / `luajit` binary also works for the Json tests).
 - `make docs` regenerates `docs/TOOLS.md` from the catalogue; `make reference` the skill's API reference;
   `make api-index` rebuilds the API index from a local game install.

@@ -1,0 +1,370 @@
+-- Zomboid Quartermaster: shared helpers (client and server).
+-- Item summaries, container identity/location and the fair-play loot-panel view.
+--
+-- Fair play: the only world containers this mod ever reads are
+--   * the container currently SELECTED in the player's own loot panel (what the player is looking at), and
+--   * the player's own inventory (and the bags inside it) for the player snapshot.
+-- Nothing here scans squares, chunks or unopened containers.
+
+ZQM = ZQM or {}
+local Q = ZQM
+Q.version = "0.1.0"
+Q.MODULE = "zqm"            -- client/server command module (ZomboidMCP uses "zmcp")
+Q.MOD_DATA = "ZomboidQuartermaster"
+
+---------------------------------------------------------------- small utilities
+function Q.try(fn, ...)
+    local ok, v = pcall(fn, ...)
+    if ok then return v end
+    return nil
+end
+local try = Q.try
+
+function Q.each(list, fn)
+    if not list then return end
+    local n = list:size()
+    for i = 0, n - 1 do fn(list:get(i), i) end
+end
+local each = Q.each
+
+function Q.round(v, d)
+    if type(v) ~= "number" then return v end
+    local m = 10 ^ (d or 0)
+    return math.floor(v * m + 0.5) / m
+end
+local round = Q.round
+
+local function str(v)
+    if v == nil then return nil end
+    return tostring(v)
+end
+
+function Q.worldHours()
+    return try(function() return getGameTime():getWorldAgeHours() end)
+end
+
+---------------------------------------------------------------- locations
+local CARRIED_TYPES = { inventorymale = true, inventoryfemale = true }
+
+-- room / building / zone of a square (all optional)
+function Q.squareInfo(sq)
+    if not sq then return nil end
+    local out = { x = sq:getX(), y = sq:getY(), z = sq:getZ() }
+    local room = try(function() return sq:getRoom() end)
+    if room then
+        out.room = try(function() return room:getName() end)
+            or try(function() return room:getRoomDef():getName() end)
+    end
+    local bld = try(function() return sq:getBuilding() end)
+    if bld then
+        local def = try(function() return bld:getDef() end)
+        if def then
+            out.building = try(function() return tostring(def:getIDString()) end) or str(try(function() return def:getID() end))
+            out.bbox = { x = try(function() return def:getX() end), y = try(function() return def:getY() end),
+                         w = try(function() return def:getW() end), h = try(function() return def:getH() end) }
+        end
+    end
+    out.zone = try(function() return sq:getZoneType() end)
+    return out
+end
+
+local function copyLoc(dst, loc)
+    if not loc then return dst end
+    dst.x, dst.y, dst.z = loc.x, loc.y, loc.z
+    dst.room, dst.building, dst.zone = loc.room, loc.building, loc.zone
+    return dst
+end
+
+local function vehicleId(veh)
+    local id = try(function() return veh:getSqlId() end)
+    if type(id) == "number" and id > 0 then return "s" .. tostring(id) end
+    id = try(function() return veh:getKeyId() end)
+    if type(id) == "number" and id > 0 then return "k" .. tostring(id) end
+    return "i" .. tostring(try(function() return veh:getId() end) or 0)
+end
+Q.vehicleId = vehicleId
+
+-- Identity + location of a container, or nil when it is carried by a character (or unknown).
+-- kinds: world (furniture/crate/fridge...), vehicle (trunk/glovebox/seat), bag (a bag/box item that is not carried)
+function Q.containerInfo(c, depth)
+    if not c then return nil end
+    depth = depth or 0
+    if depth > 6 then return nil end
+    local ctype = try(function() return c:getType() end) or "?"
+    if CARRIED_TYPES[ctype] or ctype == "floor" then return nil end
+    if try(function() return c:getCharacter() end) then return nil end
+
+    local part = try(function() return c:getVehiclePart() end)
+    if part then
+        local veh = try(function() return part:getVehicle() end)
+        if not veh then return nil end
+        local vid = vehicleId(veh)
+        local partId = try(function() return part:getId() end) or ctype
+        local info = { kind = "vehicle", ctype = ctype, key = "v:" .. vid .. ":" .. partId, part = partId,
+                       vehicle = vid, vscript = try(function() return veh:getScriptName() end) }
+        return copyLoc(info, Q.squareInfo(try(function() return veh:getSquare() end)))
+    end
+
+    local holder = try(function() return c:getContainingItem() end)
+    if holder then
+        local id = try(function() return holder:getID() end)
+        local info = { kind = "bag", ctype = ctype, key = "i:" .. tostring(id),
+                       bag = try(function() return holder:getFullType() end),
+                       name = try(function() return holder:getDisplayName() end) }
+        local wi = try(function() return holder:getWorldItem() end)
+        if wi then
+            return copyLoc(info, Q.squareInfo(try(function() return wi:getSquare() end)))
+        end
+        local outer = try(function() return holder:getContainer() end)
+        if not outer then return nil end
+        local o = Q.containerInfo(outer, depth + 1)
+        if not o then return nil end            -- bag inside a carried container: part of the player snapshot
+        info.inside = o.key
+        info.x, info.y, info.z, info.room, info.building, info.zone = o.x, o.y, o.z, o.room, o.building, o.zone
+        info.vehicle, info.part = o.vehicle, o.part
+        return info
+    end
+
+    local parent = try(function() return c:getParent() end)
+    if parent and instanceof(parent, "IsoGameCharacter") then return nil end
+    if parent and instanceof(parent, "BaseVehicle") then return nil end
+    local sq = (parent and try(function() return parent:getSquare() end)) or try(function() return c:getSourceGrid() end)
+    if not sq then return nil end
+    local objIdx = parent and try(function() return parent:getObjectIndex() end) or -1
+    local cIdx = parent and try(function() return parent:getContainerIndex(c) end) or 0
+    local info = { kind = "world", ctype = ctype,
+                   key = string.format("w:%d,%d,%d:%s:%d:%d", sq:getX(), sq:getY(), sq:getZ(), ctype, objIdx or -1, cIdx or 0),
+                   sprite = parent and try(function() return parent:getSprite():getName() end) or nil }
+    return copyLoc(info, Q.squareInfo(sq))
+end
+
+---------------------------------------------------------------- items
+-- literature / recipe status relative to a player (nil fields when not applicable)
+local function literatureInfo(item, player, g)
+    if not player then return end
+    if not try(function() return item:IsLiterature() end) then return end
+    local ft = g.ft
+    local skill = try(function() return item:getSkillTrained() end)
+    local pages = try(function() return item:getNumberOfPages() end) or 0
+    if skill and skill ~= "" and pages > 0 then
+        g.skill = skill
+        g.levels = { try(function() return item:getLvlSkillTrained() end), try(function() return item:getMaxLevelTrained() end) }
+        local read = try(function() return player:getAlreadyReadPages(ft) end) or 0
+        g.pagesRead, g.pages = read, pages
+        g.read = read >= pages or try(function() return player:getAlreadyReadBook():contains(ft) end) == true
+    end
+    local recipes = try(function() return item:getLearnedRecipes() end)
+    if recipes and recipes:size() > 0 then
+        local unknown = {}
+        each(recipes, function(r)
+            if not try(function() return player:isRecipeKnown(r) end) then unknown[#unknown + 1] = tostring(r) end
+        end)
+        g.teaches = recipes:size()
+        g.unknownRecipes = unknown
+        if g.read == nil then g.read = #unknown == 0 end
+    end
+    if g.read == nil then
+        local lit = try(function() return player:isLiteratureRead(ft) end)
+        if lit ~= nil then g.read = lit end
+    end
+end
+
+local function addItem(groups, order, item, player)
+    local ft = try(function() return item:getFullType() end) or "?"
+    local g = groups[ft]
+    if not g then
+        g = { ft = ft, name = try(function() return item:getDisplayName() end) or ft,
+              cat = try(function() return item:getDisplayCategory() end) or try(function() return item:getCategory() end),
+              n = 0, w = 0 }
+        groups[ft] = g
+        order[#order + 1] = ft
+        literatureInfo(item, player, g)
+        if try(function() return item:IsInventoryContainer() end) then g.bag = true end
+    end
+    g.n = g.n + 1
+    g.w = g.w + (try(function() return item:getActualWeight() end) or 0)
+    local cmax = try(function() return item:getConditionMax() end) or 0
+    if cmax > 0 then
+        local cond = try(function() return item:getCondition() end) or cmax
+        g.condSum = (g.condSum or 0) + cond / cmax
+        if cond <= 0 or try(function() return item:isBroken() end) then g.broken = (g.broken or 0) + 1 end
+    end
+    if try(function() return item:IsDrainable() end) then
+        local cur = try(function() return item:getCurrentUses() end)
+        local max = try(function() return item:getMaxUses() end)
+        if cur and max and max > 0 then
+            g.uses = (g.uses or 0) + cur
+            g.usesMax = (g.usesMax or 0) + max
+        end
+    end
+    if try(function() return item:IsFood() end) then
+        if try(function() return item:isRotten() end) then
+            g.rotten = (g.rotten or 0) + 1
+        else
+            local age = try(function() return item:getAge() end) or 0
+            local off = try(function() return item:getOffAge() end) or 0
+            local offMax = try(function() return item:getOffAgeMax() end) or 0
+            if offMax > 0 and offMax < 1000000000 and off > 0 and age >= off then g.stale = (g.stale or 0) + 1 end
+        end
+        if try(function() return item:isFrozen() end) then g.frozen = (g.frozen or 0) + 1 end
+    end
+    local ammo = try(function() return item:getMaxAmmo() end) or 0
+    if ammo > 0 then g.ammo = (g.ammo or 0) + (try(function() return item:getCurrentAmmoCount() end) or 0) end
+end
+
+local function finishGroups(groups, order)
+    local out = {}
+    for _, ft in ipairs(order) do
+        local g = groups[ft]
+        g.w = round(g.w, 2)
+        if g.condSum then
+            g.cond = round(100 * g.condSum / g.n, 0)
+            g.condSum = nil
+        end
+        out[#out + 1] = g
+    end
+    table.sort(out, function(a, b)
+        if a.n ~= b.n then return a.n > b.n end
+        return a.ft < b.ft
+    end)
+    return out
+end
+
+-- Summarize a Java list of InventoryItems grouped by fullType. `player` (optional) adds read/recipe status.
+function Q.summarizeItems(list, player)
+    local groups, order = {}, {}
+    each(list, function(item) addItem(groups, order, item, player) end)
+    return finishGroups(groups, order)
+end
+
+function Q.signature(groups)
+    local parts = {}
+    for _, g in ipairs(groups) do
+        parts[#parts + 1] = g.ft .. "=" .. g.n .. ":" .. tostring(g.cond or "") .. ":" .. tostring(g.uses or "")
+            .. ":" .. tostring(g.rotten or "") .. ":" .. tostring(g.stale or "")
+    end
+    table.sort(parts)
+    return table.concat(parts, "|")
+end
+
+-- totals by fullType over everything the player carries, recursing into bags (depth-limited)
+function Q.carriedTotals(player)
+    local totals = {}
+    local function walk(c, depth)
+        if not c or depth > 5 then return end
+        each(c:getItems(), function(item)
+            local ft = try(function() return item:getFullType() end) or "?"
+            totals[ft] = (totals[ft] or 0) + 1
+            if try(function() return item:IsInventoryContainer() end) then
+                walk(try(function() return item:getInventory() end), depth + 1)
+            end
+        end)
+    end
+    walk(try(function() return player:getInventory() end), 0)
+    return totals
+end
+
+---------------------------------------------------------------- container snapshots
+-- One snapshot of a (non-floor) container the player is looking at. nil when not recordable.
+function Q.snapshotContainer(c, player)
+    local info = Q.containerInfo(c)
+    if not info then return nil end
+    info.items = Q.summarizeItems(try(function() return c:getItems() end), player)
+    info.sig = Q.signature(info.items)
+    return info
+end
+
+-- The loot panel's "floor" pseudo container: one snapshot per square that holds the items, plus an empty
+-- snapshot for each reachable square of the 3x3 around the player that has none (so picked-up loot is cleared).
+function Q.snapshotFloor(c, player)
+    local bySq, order = {}, {}
+    each(try(function() return c:getItems() end), function(item)
+        local wi = try(function() return item:getWorldItem() end)
+        local sq = wi and try(function() return wi:getSquare() end)
+        if sq then
+            local k = string.format("f:%d,%d,%d", sq:getX(), sq:getY(), sq:getZ())
+            local e = bySq[k]
+            if not e then
+                e = { sq = sq, groups = {}, order = {} }
+                bySq[k] = e
+                order[#order + 1] = k
+            end
+            addItem(e.groups, e.order, item, player)
+        end
+    end)
+    local cur = player and try(function() return player:getCurrentSquare() end)
+    if cur then
+        local cell = getCell()
+        for dy = -1, 1 do
+            for dx = -1, 1 do
+                local sq = cell:getGridSquare(cur:getX() + dx, cur:getY() + dy, cur:getZ())
+                if sq and (sq == cur or try(function() return cur:canReachTo(sq) end)) then
+                    local k = string.format("f:%d,%d,%d", sq:getX(), sq:getY(), sq:getZ())
+                    if not bySq[k] then
+                        bySq[k] = { sq = sq, groups = {}, order = {} }
+                        order[#order + 1] = k
+                    end
+                end
+            end
+        end
+    end
+    local out = {}
+    for _, k in ipairs(order) do
+        local e = bySq[k]
+        local snap = copyLoc({ kind = "floor", ctype = "floor", key = k }, Q.squareInfo(e.sq))
+        snap.items = finishGroups(e.groups, e.order)
+        snap.sig = Q.signature(snap.items)
+        out[#out + 1] = snap
+    end
+    return out
+end
+
+---------------------------------------------------------------- loot panel (client UI)
+local function lootPage(playerNum)
+    if not getPlayerLoot then return nil end
+    return try(getPlayerLoot, playerNum)
+end
+
+local function pageVisible(page)
+    if not page then return false end
+    if page.isCollapsed then return false end
+    local vis = try(function() return page:getIsVisible() end)
+    if vis == false then return false end
+    return true
+end
+
+-- What the player's loot panel shows right now. Only the SELECTED container's contents are read.
+-- Returns { open = bool, selected = {snapshots...}, nearby = {{name, ctype}...} }.
+function Q.lootView(playerNum, player)
+    playerNum = playerNum or 0
+    player = player or (getSpecificPlayer and getSpecificPlayer(playerNum))
+    local view = { open = false, selected = {}, nearby = {} }
+    local page = lootPage(playerNum)
+    if not page or not pageVisible(page) then return view end
+    local pane = page.inventoryPane
+    local c = pane and pane.inventory
+    if not c then return view end
+    view.open = true
+    if type(page.backpacks) == "table" then
+        for _, b in ipairs(page.backpacks) do
+            if b.inventory then
+                view.nearby[#view.nearby + 1] = { name = str(b.name), ctype = try(function() return b.inventory:getType() end),
+                                                  selected = b.inventory == c or nil }
+            end
+        end
+    end
+    view.title = str(page.title)
+    local ctype = try(function() return c:getType() end)
+    if ctype == "floor" then
+        view.selected = Q.snapshotFloor(c, player)
+    else
+        local snap = Q.snapshotContainer(c, player)
+        if snap then view.selected = { snap } end
+    end
+    local sigs = {}
+    for _, s in ipairs(view.selected) do sigs[#sigs + 1] = s.key .. "#" .. s.sig end
+    view.sig = table.concat(sigs, ";")
+    return view
+end
+
+return Q

@@ -1,0 +1,5 @@
+name=Zomboid Quartermaster
+id=ZomboidQuartermaster
+description=Fair-play AI quartermaster: remembers the containers you have actually looked at, your bags, skills and read books, and answers loot questions through a local MCP server (mcp/quartermaster_mcp.py, Python 3 stdlib). No cheats: read-only plus optional on-screen callouts.
+versionMin=42.0
+modversion=0.1.0

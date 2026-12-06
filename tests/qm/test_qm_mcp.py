@@ -362,6 +362,30 @@ class TestShoppingAndTags(Base):
         self.assertIn("empty", can["hints"])
         self.assertIn("tainted: boil before drinking", bottle["hints"])
 
+    def test_named_media_and_stale_food_in_stock_find_and_hints(self):
+        seed_world(self.dir)
+        append_obs(self.dir, obs_line("w:102,100,0:shelf:1:0", [
+            item("Base.VHS_Retail", "VHS: Home Welding Guide", 1),
+            item("Base.VHS_Retail", "VHS: Making Sushi at Home", 1),
+            item("Base.VHS_Retail", "VHS: Growing Fruit and Veg at Home 2", 1),
+            item("Base.BeefPatty", "Beef Patty", 3, cat="Food", stale=2, rotten=1)], x=102, y=100))
+        qm = Quartermaster(self.dir)
+        qm.tag_set("Home", kind="base", radius=10)
+        tapes = sorted(r["name"] for r in qm.stock(query="vhs")["items"])
+        self.assertEqual(tapes, ["VHS: Growing Fruit and Veg at Home 2", "VHS: Home Welding Guide",
+                                 "VHS: Making Sushi at Home"])
+        found = qm.find("sushi")
+        self.assertEqual([t["name"] for t in found["totals"]], ["VHS: Making Sushi at Home"])
+        patty = qm.stock(query="beef patty")["items"][0]
+        self.assertEqual((patty["stale"], patty["rotten"]), (2, 1))
+        loot = qm.annotate_loot({"containers": [{"items": [
+            item("Base.VHS_Retail", "VHS: Home Welding Guide", 1),
+            item("Base.VHS_Retail", "VHS: Woodcraft E2", 1),
+            item("Base.BeefPatty", "Beef Patty", 2, stale=2)]}]})
+        welding, woodcraft, patty = loot["containers"][0]["items"]
+        self.assertEqual((welding["atBases"], woodcraft["atBases"]), (1, 0))   # per title, not per fullType
+        self.assertIn("2 stale", patty["hints"])
+
     def test_tags(self):
         seed_world(self.dir, live=False)
         qm = Quartermaster(self.dir)

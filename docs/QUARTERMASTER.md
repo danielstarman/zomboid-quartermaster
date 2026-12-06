@@ -114,9 +114,11 @@ flowchart LR
   - `f:x,y,z`: the floor.
 
   Bags the player carries are part of the inventory, not the ledger.
-- **Item groups.** Items are grouped by fullType. Each group carries a count and category, plus condition (minimum,
-  broken count), drainable uses, food freshness (rotten, stale, frozen), ammo, skill-book levels and pages, and
-  recipe counts.
+- **Item groups.** Items are grouped by fullType and display name, as the vanilla inventory list does, so VHS tapes,
+  CDs and titled books that share one fullType (`Base.VHS_Retail`) stay apart. Stock, base counts and carried
+  counts use the same key. Each group carries a count and category, plus condition (minimum, broken count),
+  drainable uses, food freshness counts (`rotten`, `stale` as on the food tooltip, `frozen`), ammo, skill-book
+  levels and pages, and recipe counts.
 - **Saves.** On first load the mod gives each save a random id (`q<time><rand>`) and stores it in the save's ModData.
   The world name goes only into the local `zqm_saves.json`. The MCP follows the save that's running, or the last one
   played; `--save` / `ZQM_SAVE` pins one.

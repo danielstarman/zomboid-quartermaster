@@ -146,6 +146,11 @@ function Q.isHidden(item)
     return item ~= nil and item:isHidden() == true
 end
 
+-- identity of "the same item" for grouping and carried counts: fullType plus display name
+function Q.itemKey(ft, name)
+    return tostring(ft) .. "|" .. tostring(name or ft)
+end
+
 -- B42 fluid containers (bottles, gas cans, buckets ...), as the item's fluid panel shows them. nil for other items.
 --   label: the fluid's name, "A + B" for a mixture (largest share first, only fluids the player can perceive), or
 --          "empty"; amt/cap: liters, nil when the container hides its amount; tainted: only once the player knows.
@@ -242,12 +247,14 @@ end
 local function addItem(groups, order, item, player)
     if Q.isHidden(item) then return end
     local ft = try(function() return item:getFullType() end) or "?"
+    local name = try(function() return item:getDisplayName() end) or ft
     local fl = Q.fluidInfo(item, player)
-    -- fluid containers group by contents too: an empty gas can never merges with a full one
-    local key = fl and (ft .. "|" .. fl.label .. (fl.tainted and "|tainted" or "")) or ft
+    -- Group by name like the vanilla inventory pane: recorded media and titled books share one fullType
+    -- (Base.VHS_Retail ...). Fluid containers group by contents too: an empty gas can never merges with a full one.
+    local key = Q.itemKey(ft, name) .. (fl and ("|" .. fl.label .. (fl.tainted and "|tainted" or "")) or "")
     local g = groups[key]
     if not g then
-        g = { ft = ft, name = try(function() return item:getDisplayName() end) or ft,
+        g = { ft = ft, name = name,
               cat = try(function() return item:getDisplayCategory() end) or try(function() return item:getCategory() end),
               n = 0, w = 0 }
         groups[key] = g
@@ -283,13 +290,14 @@ local function addItem(groups, order, item, player)
         end
     end
     if try(function() return item:IsFood() end) then
+        -- the food tooltip's Fresh / Stale / Rotten line, shown only for perishables (OffAgeMax < 1e9)
         if try(function() return item:isRotten() end) then
             g.rotten = (g.rotten or 0) + 1
         else
-            local age = try(function() return item:getAge() end) or 0
-            local off = try(function() return item:getOffAge() end) or 0
             local offMax = try(function() return item:getOffAgeMax() end) or 0
-            if offMax > 0 and offMax < 1000000000 and off > 0 and age >= off then g.stale = (g.stale or 0) + 1 end
+            if offMax > 0 and offMax < 1000000000 and not try(function() return item:isFresh() end) then
+                g.stale = (g.stale or 0) + 1
+            end
         end
         if try(function() return item:isFrozen() end) then g.frozen = (g.frozen or 0) + 1 end
     end
@@ -314,6 +322,7 @@ local function finishGroups(groups, order)
     table.sort(out, function(a, b)
         if a.n ~= b.n then return a.n > b.n end
         if a.ft ~= b.ft then return a.ft < b.ft end
+        if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end
         return tostring(a.fluid or "") < tostring(b.fluid or "")
     end)
     return out
@@ -329,7 +338,7 @@ end
 function Q.signature(groups)
     local parts = {}
     for _, g in ipairs(groups) do
-        parts[#parts + 1] = g.ft .. "=" .. g.n .. ":" .. tostring(g.cond or "") .. ":" .. tostring(g.uses or "")
+        parts[#parts + 1] = Q.itemKey(g.ft, g.name) .. "=" .. g.n .. ":" .. tostring(g.cond or "") .. ":" .. tostring(g.uses or "")
             .. ":" .. tostring(g.rotten or "") .. ":" .. tostring(g.stale or "")
             .. ":" .. tostring(g.fluid or "") .. ":" .. tostring(g.fluidAmt or "") .. ":" .. tostring(g.tainted or "")
     end
@@ -337,7 +346,7 @@ function Q.signature(groups)
     return table.concat(parts, "|")
 end
 
--- totals by fullType over everything the player carries, recursing into bags (depth-limited)
+-- totals by Q.itemKey(fullType, name) over everything the player carries, recursing into bags (depth-limited)
 function Q.carriedTotals(player)
     local totals = {}
     local function walk(c, depth)
@@ -345,7 +354,8 @@ function Q.carriedTotals(player)
         each(c:getItems(), function(item)
             if Q.isHidden(item) then return end
             local ft = try(function() return item:getFullType() end) or "?"
-            totals[ft] = (totals[ft] or 0) + 1
+            local k = Q.itemKey(ft, try(function() return item:getDisplayName() end) or ft)
+            totals[k] = (totals[k] or 0) + 1
             if try(function() return item:IsInventoryContainer() end) then
                 walk(try(function() return item:getInventory() end), depth + 1)
             end

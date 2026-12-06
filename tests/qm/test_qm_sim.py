@@ -316,6 +316,35 @@ class QMSim(unittest.TestCase):
         can = [g for g in recs[1]["items"] if g["ft"] == "Base.PetrolCan"][0]
         self.assertEqual((can["fluid"], can["fluidAmt"]), ("Petrol", 3))
 
+    def test_food_freshness_counts_stale_apart_from_rotten(self):
+        self.lua("""
+            local inv = SIM.player.inv
+            local function patty(age) return SIM.item{ ft = "Base.BeefPatty", name = "Beef Patty", cat = "Food",
+                food = { age = age, off = 2, offMax = 4, rotten = age >= 4 } } end
+            SIM.put(inv, patty(1)); SIM.put(inv, patty(3)); SIM.put(inv, patty(3)); SIM.put(inv, patty(5))
+            SIM.put(inv, SIM.item{ ft = "Base.TinnedBeans", name = "Beans", cat = "Food",
+                food = { age = 50, off = 1000000000, offMax = 1000000000 } })
+        """)
+        items = {g["ft"]: g for g in self.tool("player_snapshot")["inventory"]["items"]}
+        patty = items["Base.BeefPatty"]
+        self.assertEqual((patty["n"], patty.get("stale"), patty.get("rotten")), (4, 2, 1))
+        self.assertNotIn("stale", items["Base.TinnedBeans"])        # non-perishable: never stale
+
+    def test_named_media_sharing_a_fulltype_stay_apart(self):
+        self.lua("""
+            for _, t in ipairs({ "Home Welding Guide", "Making Sushi at Home", "Woodcraft E2", "Home Welding Guide" }) do
+                SIM.put(SIM.counter, SIM.item{ ft = "Base.VHS_Retail", name = "VHS: " .. t, cat = "Entertainment" })
+            end
+            SIM.put(SIM.player.inv, SIM.item{ ft = "Base.VHS_Retail", name = "VHS: Woodcraft E2" })
+            SIM.show({SIM.counter})
+        """)
+        loot = self.tool("loot_panel")
+        tapes = {g["name"]: g for g in loot["containers"][0]["items"] if g["ft"] == "Base.VHS_Retail"}
+        self.assertEqual({k: v["n"] for k, v in tapes.items()},
+                         {"VHS: Home Welding Guide": 2, "VHS: Making Sushi at Home": 1, "VHS: Woodcraft E2": 1})
+        self.assertEqual(tapes["VHS: Woodcraft E2"]["carried"], 1)       # carried count is per title
+        self.assertEqual(tapes["VHS: Making Sushi at Home"]["carried"], 0)
+
     # --- loot panel observation -------------------------------------------------------
     def test_loot_panel_recorded_after_debounce_once(self):
         self.lua("SIM.show({SIM.counter, SIM.wardrobe})")

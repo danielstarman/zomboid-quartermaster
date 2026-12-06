@@ -225,6 +225,7 @@ function SIM.item(spec)
     it.IsFood = function() return spec.food ~= nil end
     it.isRotten = function() return spec.food ~= nil and spec.food.rotten == true end
     it.isFrozen = function() return spec.food ~= nil and spec.food.frozen == true end
+    it.isFresh = function() return spec.food ~= nil and (spec.food.age or 0) < (spec.food.off or 1000000000) end
     it.getAge = function() return spec.food and spec.food.age or 0 end
     it.getOffAge = function() return spec.food and spec.food.off or 0 end
     it.getOffAgeMax = function() return spec.food and spec.food.offMax or 0 end

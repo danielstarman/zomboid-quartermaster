@@ -84,6 +84,11 @@ def entry_matches(entry, item):
     return item_matches(item, tokens(q))
 
 
+def item_key(it):
+    """Identity of "the same item": fullType plus display name (VHS tapes, CDs and titled books share a fullType)."""
+    return (it.get("ft"), it.get("name") or it.get("ft"))
+
+
 def dist(ax, ay, bx, by):
     try:
         return math.hypot(float(ax) - float(bx), float(ay) - float(by))
@@ -325,17 +330,17 @@ class Quartermaster(object):
         return recs
 
     def base_counts(self):
-        """fullType -> count over containers inside base/stash tags."""
-        return {ft: v["n"] for ft, v in self.base_index().items()}
+        """item_key -> count over containers inside base/stash tags."""
+        return {k: v["n"] for k, v in self.base_index().items()}
 
     def base_index(self):
-        """fullType -> {n, name} over containers inside base/stash tags."""
+        """item_key -> {ft, name, n} over containers inside base/stash tags."""
         out = {}
         for r in self.containers():
             if not self.tags_for(r, STOCK_KINDS):
                 continue
             for it in r.get("items") or []:
-                e = out.setdefault(it.get("ft"), {"n": 0, "name": it.get("name")})
+                e = out.setdefault(item_key(it), {"ft": it.get("ft"), "name": it.get("name"), "n": 0})
                 e["n"] += int(it.get("n") or 0)
         return out
 
@@ -352,7 +357,7 @@ class Quartermaster(object):
             for it in r.get("items") or []:
                 if item_matches(it, toks):
                     hits.append((r, it))
-                    t = totals.setdefault(it.get("ft"), {"ft": it.get("ft"), "name": it.get("name"), "n": 0, "places": 0})
+                    t = totals.setdefault(item_key(it), {"ft": it.get("ft"), "name": it.get("name"), "n": 0, "places": 0})
                     t["n"] += int(it.get("n") or 0)
                     t["places"] += 1
         rows = []
@@ -380,7 +385,7 @@ class Quartermaster(object):
                     continue
                 if category and str(category).lower() not in str(it.get("cat") or "").lower():
                     continue
-                key = (it.get("ft"), it.get("fluid"))           # full and empty gas cans stay apart
+                key = item_key(it) + (it.get("fluid"),)         # each tape title; full and empty gas cans apart
                 a = agg.get(key)
                 if a is None:
                     a = agg[key] = {"ft": it.get("ft"), "name": it.get("name"), "cat": it.get("cat"),
@@ -396,9 +401,11 @@ class Quartermaster(object):
                         a[k] = round(a.get(k, 0) + float(it[k]), 2)
                 if it.get("tainted"):
                     a["tainted"] = a.get("tainted", 0) + int(it["tainted"])
-                if it.get("rotten"):
-                    a["rotten"] = a.get("rotten", 0) + it["rotten"]
-        rows = sorted(agg.values(), key=lambda a: (-a["n"], a["ft"] or "", a.get("fluid") or ""))
+                for k in ("rotten", "stale", "frozen"):
+                    if it.get(k):
+                        a[k] = a.get(k, 0) + int(it[k])
+        rows = sorted(agg.values(), key=lambda a: (-a["n"], a["ft"] or "", str(a.get("name") or ""),
+                                                   a.get("fluid") or ""))
         limit = max(1, int(limit or 200))
         return {"scope": tag or "bases", "saveId": self.save_id(), "containers": len(recs), "distinctItems": len(rows),
                 "totalItems": sum(a["n"] for a in rows), "items": rows[:limit], "truncated": len(rows) > limit}
@@ -473,8 +480,8 @@ class Quartermaster(object):
         out = []
         for e in st.shopping:
             have_base, have_carried, elsewhere = 0, 0, []
-            for ft, b in base.items():
-                if entry_matches(e, {"ft": ft, "name": b["name"]}):
+            for b in base.values():
+                if entry_matches(e, b):
                     have_base += b["n"]
             if carried:
                 for g in carried:
@@ -623,7 +630,7 @@ class Quartermaster(object):
             if tags:
                 c["tags"] = tags
             for it in c.get("items") or []:
-                it["atBases"] = base.get(it.get("ft"), 0)
+                it["atBases"] = base.get(item_key(it), 0)
                 wanted = [e for e in st.shopping if entry_matches(e, it)]
                 hints = []
                 if wanted:
@@ -644,6 +651,8 @@ class Quartermaster(object):
                     hints.append("%d broken" % it["broken"])
                 if it.get("rotten"):
                     hints.append("%d rotten" % it["rotten"])
+                if it.get("stale"):
+                    hints.append("%d stale" % it["stale"])
                 if it.get("fluid") == "empty":
                     hints.append("empty")
                 if it.get("tainted"):

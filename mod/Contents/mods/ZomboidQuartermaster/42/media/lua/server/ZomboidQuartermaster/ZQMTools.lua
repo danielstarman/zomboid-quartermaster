@@ -283,7 +283,7 @@ function Q.lootFor(p)
     for _, snap in ipairs(view.selected or {}) do
         local c = {}
         for k, v in pairs(snap) do if k ~= "sig" then c[k] = v end end
-        for _, g in ipairs(c.items or {}) do g.carried = totals[g.ft] or 0 end
+        for _, g in ipairs(c.items or {}) do g.carried = totals[Q.itemKey(g.ft, g.name)] or 0 end
         if type(c.items) ~= "table" or #c.items == 0 then c.items = J.array({}) end
         containers[#containers + 1] = c
     end

@@ -12,6 +12,7 @@ The latest snapshot per container key wins. Nothing here can see a container the
 import json
 import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -52,9 +53,25 @@ def tokens(query):
     return [t for t in str(query or "").lower().replace(",", " ").split() if t]
 
 
+# Volume-style tokens ("i", "ii", "iv", "2") only match a whole word, so "electrical i" never matches
+# "Electrical II" and "mag 1" never matches "Mag10". Words split at non-alphanumerics and at letter/digit
+# boundaries ("Base.MagazineWelding1" -> base, magazinewelding, 1). Other tokens match anywhere.
+_WHOLE_WORD = re.compile(r"^(?:[0-9]+|i{1,3}|iv|vi{0,3}|ix|x{1,3})$")
+_WORDS = re.compile(r"[a-z]+|[0-9]+")
+
+
 def item_matches(item, toks):
     hay = " ".join(str(item.get(k) or "") for k in ("ft", "name", "cat")).lower()
-    return all(t in hay for t in toks)
+    words = None
+    for t in toks:
+        if _WHOLE_WORD.match(t):
+            if words is None:
+                words = set(_WORDS.findall(hay))
+            if t not in words:
+                return False
+        elif t not in hay:
+            return False
+    return True
 
 
 def entry_matches(entry, item):

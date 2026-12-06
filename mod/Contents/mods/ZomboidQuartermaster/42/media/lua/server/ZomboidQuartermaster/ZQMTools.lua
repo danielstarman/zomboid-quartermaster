@@ -137,7 +137,7 @@ local function bodyOf(p)
     if not bd then return nil end
     return {
         health = round(try(function() return bd:getOverallBodyHealth() end) or 0, 1),
-        infected = try(function() return bd:IsInfected() end),
+        -- no infection state: the Knox infection is hidden until symptoms show (fair play)
         bleedingParts = try(function() return bd:getNumPartsBleeding() end),
         asleep = try(function() return p:isAsleep() end),
     }
@@ -181,7 +181,8 @@ local function inventoryOf(p)
     local worn = {}
     pcall(function()
         each(p:getWornItems():getItems(), function(w)
-            local e = itemBrief(w:getItem())
+            local item = w:getItem()
+            local e = not Q.isHidden(item) and itemBrief(item) or nil
             if e then
                 e.location = tostring(w:getLocation())     -- ItemBodyLocation (no getId)
                 worn[#worn + 1] = e
@@ -191,7 +192,8 @@ local function inventoryOf(p)
     local attached = {}
     pcall(function()
         each(p:getAttachedItems(), function(a)
-            local e = itemBrief(a:getItem())
+            local item = a:getItem()
+            local e = not Q.isHidden(item) and itemBrief(item) or nil
             if e then
                 e.location = tostring(a:getLocation())
                 attached[#attached + 1] = e
@@ -199,8 +201,9 @@ local function inventoryOf(p)
         end)
     end)
     return {
-        weight = round(try(function() return inv:getContentsWeight() end) or 0, 2),
-        maxWeight = try(function() return inv:getMaxWeight() end),
+        -- what the inventory header shows: capacity weight (worn/equipped reductions applied) / player max weight
+        weight = round(inv:getCapacityWeight() or 0, 2),
+        maxWeight = p:getMaxWeight(),
         items = Q.summarizeItems(inv:getItems(), p),
         bags = J.array(bags),
         equipped = { primary = itemBrief(try(function() return p:getPrimaryHandItem() end)),

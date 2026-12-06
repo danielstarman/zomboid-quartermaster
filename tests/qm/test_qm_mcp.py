@@ -326,6 +326,20 @@ class TestShoppingAndTags(Base):
         with self.assertRaises(LedgerError):
             qm2.shopping_set("remove", "nails")
 
+    def test_volume_words_match_whole_words_only(self):
+        from zqm_ledger import entry_matches
+        e1 = item("Base.ElectronicsMag4", 'Electrical I: "Kentucky AV Guide \'93"', 1)
+        e2 = item("Base.ElectronicsMag5", 'Electrical II: "Kentucky AV Guide \'93"', 1)
+        weld10 = item("Base.MagazineWelding10", "Welding Vol. 10", 1)
+        weld1 = item("Base.MagazineWelding1", "Welding Vol. 1", 1)
+        want = {"item": "electrical i"}
+        self.assertTrue(entry_matches(want, e1))
+        self.assertFalse(entry_matches(want, e2))
+        self.assertTrue(entry_matches({"item": "electrical ii"}, e2))
+        self.assertTrue(entry_matches({"item": "elec"}, e2))           # other words still match partially
+        self.assertTrue(entry_matches({"item": "welding 1"}, weld1))
+        self.assertFalse(entry_matches({"item": "welding 1"}, weld10))
+
     def test_tags(self):
         seed_world(self.dir, live=False)
         qm = Quartermaster(self.dir)

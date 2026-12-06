@@ -168,6 +168,8 @@ function SIM.container(ctype, items, capacity)
         for _, it in ipairs(c.list) do w = w + it.getActualWeight() end
         return w
     end
+    -- what the inventory header shows (worn bags reduce it); tests set c.capacityWeight
+    c.getCapacityWeight = function() return c.capacityWeight or c.getContentsWeight() end
     for _, it in ipairs(items or {}) do SIM.put(c, it) end
     return c
 end
@@ -207,7 +209,7 @@ end
 function SIM.item(spec)
     SIM.nextId = SIM.nextId + 1
     local it = { __class = "InventoryItem", id = SIM.nextId, spec = spec }
-    if spec.skill ~= nil or spec.recipes ~= nil or spec.lit == true then it.__isa = { Literature = true } end
+    if spec.skill ~= nil or spec.recipes ~= nil or spec.lit == true or spec.modData ~= nil then it.__isa = { Literature = true } end
     it.getID = function() return it.id end
     it.getFullType = function() return spec.ft end
     it.getDisplayName = function() return spec.name or spec.ft end
@@ -234,6 +236,9 @@ function SIM.item(spec)
     it.getLvlSkillTrained = function() return spec.lvl or 1 end
     it.getMaxLevelTrained = function() return spec.maxLvl or 2 end
     it.getLearnedRecipes = function() if spec.recipes then return SIM.jlist(spec.recipes) end end
+    it.isHidden = function() return spec.hidden == true end
+    it.hasModData = function() return spec.modData ~= nil end
+    it.getModData = function() spec.modData = spec.modData or {}; return spec.modData end
     it.IsInventoryContainer = function() return it.inv ~= nil end
     it.getInventory = function() return it.inv end
     it.getWorldItem = function() return it.worldItem end
@@ -308,6 +313,10 @@ function SIM.newPlayer(user, x, y, z)
             list[1] = { getItem = function() return p.wornBag end,
                         getLocation = function() return SIM.opaque("base:back", nil) end }
         end
+        for _, w in ipairs(p.worn or {}) do
+            list[#list + 1] = { getItem = function() return w.item end,
+                                getLocation = function() return SIM.opaque(w.location, nil) end }
+        end
         return { getItems = function() return SIM.jlist(list) end }
     end
     p.getAttachedItems = function() return SIM.jlist({}) end
@@ -329,12 +338,15 @@ function SIM.newPlayer(user, x, y, z)
                  getNumPartsBleeding = function() return 0 end }
     end
     p.getKnownRecipes = function() return SIM.jlist(p.recipes) end
-    p.isRecipeKnown = function(_, r)
-        for _, k in ipairs(p.recipes) do if k == r then return true end end
-        return false
-    end
+    -- B42.21: isRecipeKnown(String) is also true for recipes the player has never learned
+    p.isRecipeKnown = function() return true end
     p.getAlreadyReadPages = function(_, ft) return p.readPages[ft] or 0 end
     p.isLiteratureRead = function(_, ft) return p.literature[ft] == true end
+    p.isPrintMediaRead = function(_, title)
+        for _, m in ipairs(p.media) do if m == title then return true end end
+        return false
+    end
+    p.getMaxWeight = function() return p.maxWeight or 12 end
     p.getReadLiterature = function()
         local keys = {}
         for k in pairs(p.literature) do keys[#keys + 1] = k end

@@ -140,37 +140,67 @@ function Q.containerInfo(c, depth)
 end
 
 ---------------------------------------------------------------- items
--- literature / recipe status relative to a player (nil fields when not applicable)
+-- Engine-only items the inventory UI never lists (script `hidden = true`: the visual Bandage_<BodyPart>
+-- dummies worn while bandaged, zombie damage models ...). ISInventoryPane skips them the same way.
+function Q.isHidden(item)
+    return item ~= nil and item:isHidden() == true
+end
+
+-- Literature / recipe status relative to a player (nil fields when not applicable), merged per item: every
+-- schematic of one type teaches its own random recipe (modData.learnedRecipe).
+-- Known = player:getKnownRecipes():contains(r), as ISInventoryPane:isLiteratureRead does; B42's
+-- isRecipeKnown(String) is also true for recipes the player has not learned.
 local function literatureInfo(item, player, g)
     if not player then return end
     if not instanceof(item, "Literature") then return end      -- skill/recipe getters live on Literature
     local ft = g.ft
-    local skill = try(function() return item:getSkillTrained() end)
-    local pages = try(function() return item:getNumberOfPages() end) or 0
+    local itemRead
+    local skill = item:getSkillTrained()
+    local pages = item:getNumberOfPages() or 0
     if skill and skill ~= "" and pages > 0 then
         g.skill = skill
-        g.levels = { try(function() return item:getLvlSkillTrained() end), try(function() return item:getMaxLevelTrained() end) }
-        local read = try(function() return player:getAlreadyReadPages(ft) end) or 0
+        g.levels = { item:getLvlSkillTrained(), item:getMaxLevelTrained() }
+        local read = player:getAlreadyReadPages(ft) or 0
         g.pagesRead, g.pages = read, pages
-        g.read = read >= pages or try(function() return player:getAlreadyReadBook():contains(ft) end) == true
+        itemRead = read >= pages or player:getAlreadyReadBook():contains(ft) == true
     end
-    local recipes = try(function() return item:getLearnedRecipes() end)
-    if recipes and recipes:size() > 0 then
-        local unknown = {}
-        each(recipes, function(r)
-            if not try(function() return player:isRecipeKnown(r) end) then unknown[#unknown + 1] = tostring(r) end
-        end)
-        g.teaches = recipes:size()
-        g.unknownRecipes = unknown
-        if g.read == nil then g.read = #unknown == 0 end
+    local md = item:hasModData() and item:getModData() or nil
+    local list = item:getLearnedRecipes()
+    local learned = md and md.learnedRecipe
+    if (list and list:size() > 0) or learned then
+        local known = player:getKnownRecipes()
+        g._recipes = g._recipes or {}
+        g.unknownRecipes = g.unknownRecipes or {}
+        local allKnown = true
+        local function add(r)
+            r = tostring(r)
+            local isKnown = known ~= nil and known:contains(r) == true
+            if not isKnown then allKnown = false end
+            if g._recipes[r] then return end
+            g._recipes[r] = true
+            g.teaches = (g.teaches or 0) + 1
+            if not isKnown then g.unknownRecipes[#g.unknownRecipes + 1] = r end
+        end
+        if list then each(list, add) end
+        if learned then add(learned) end
+        if itemRead == nil then itemRead = allKnown or player:getAlreadyReadBook():contains(ft) == true end
     end
-    if g.read == nil then
-        local lit = try(function() return player:isLiteratureRead(ft) end)
-        if lit ~= nil then g.read = lit end
+    if itemRead == nil and md then
+        if md.literatureTitle then itemRead = player:isLiteratureRead(tostring(md.literatureTitle)) == true
+        elseif type(md.printMedia) == "table" and md.printMedia.title then
+            itemRead = player:isPrintMediaRead(tostring(md.printMedia.title)) == true
+        end
+    end
+    if itemRead == nil and not g.teaches and not g.skill then
+        itemRead = player:isLiteratureRead(ft) == true
+    end
+    if itemRead ~= nil then
+        if g.read == nil then g.read = itemRead else g.read = g.read and itemRead end
     end
 end
 
 local function addItem(groups, order, item, player)
+    if Q.isHidden(item) then return end
     local ft = try(function() return item:getFullType() end) or "?"
     local g = groups[ft]
     if not g then
@@ -179,9 +209,9 @@ local function addItem(groups, order, item, player)
               n = 0, w = 0 }
         groups[ft] = g
         order[#order + 1] = ft
-        literatureInfo(item, player, g)
         if try(function() return item:IsInventoryContainer() end) then g.bag = true end
     end
+    literatureInfo(item, player, g)
     g.n = g.n + 1
     g.w = g.w + (try(function() return item:getActualWeight() end) or 0)
     local cmax = try(function() return item:getConditionMax() end) or 0
@@ -218,6 +248,8 @@ local function finishGroups(groups, order)
     for _, ft in ipairs(order) do
         local g = groups[ft]
         g.w = round(g.w, 2)
+        g._recipes = nil
+        if g.unknownRecipes then g.unknownRecipes = ZQMJson.array(g.unknownRecipes) end
         if g.condSum then
             g.cond = round(100 * g.condSum / g.n, 0)
             g.condSum = nil
@@ -254,6 +286,7 @@ function Q.carriedTotals(player)
     local function walk(c, depth)
         if not c or depth > 5 then return end
         each(c:getItems(), function(item)
+            if Q.isHidden(item) then return end
             local ft = try(function() return item:getFullType() end) or "?"
             totals[ft] = (totals[ft] or 0) + 1
             if try(function() return item:IsInventoryContainer() end) then

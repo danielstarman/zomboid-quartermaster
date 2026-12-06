@@ -227,6 +227,51 @@ class QMSim(unittest.TestCase):
         self.tool("player_snapshot", {"full": True})
         self.assertEqual(self.lua("return SIM.counter.reads + SIM.wardrobe.reads + SIM.truckBed.reads"), 0)
 
+    def test_player_snapshot_hides_infection_and_reports_hud_weight(self):
+        self.lua("SIM.player.inv.capacityWeight = 9.876; SIM.player.maxWeight = 12")
+        snap = self.tool("player_snapshot")
+        self.assertNotIn("infected", snap["body"])       # hidden Knox infection is never exposed
+        self.assertIn("health", snap["body"])
+        self.assertEqual((snap["inventory"]["weight"], snap["inventory"]["maxWeight"]), (9.88, 12))
+
+    def test_hidden_bandage_dummies_are_not_items(self):
+        self.lua("""
+            local dummy = SIM.item{ ft = "Base.Bandage_RightUpperLeg", cat = "TEST", w = 0, hidden = true }
+            SIM.put(SIM.player.inv, dummy)
+            SIM.put(SIM.player.inv, SIM.item{ ft = "Base.Bandage", name = "Bandage", w = 0.1 })
+            SIM.player.worn = { { item = dummy, location = "base:bandage" } }
+        """)
+        inv = self.tool("player_snapshot")["inventory"]
+        fts = {g["ft"] for g in inv["items"]}
+        self.assertIn("Base.Bandage", fts)
+        self.assertNotIn("Base.Bandage_RightUpperLeg", fts)
+        self.assertEqual([w["location"] for w in inv["worn"]], ["base:back"])
+
+    def test_recipe_magazines_and_schematics_use_known_recipes(self):
+        # isRecipeKnown(String) is always true in the sim (as in B42.21): read status must not rely on it
+        self.lua("""
+            local inv = SIM.player.inv
+            SIM.put(inv, SIM.item{ ft = "Base.SmithingMag2", recipes = { "Make Nails", "Basic Mechanics" } })
+            SIM.put(inv, SIM.item{ ft = "Base.MeleeWeaponSchematic", modData = { learnedRecipe = "Make Spear" } })
+            SIM.put(inv, SIM.item{ ft = "Base.MeleeWeaponSchematic", modData = { learnedRecipe = "Make Metal Walls" } })
+            SIM.put(inv, SIM.item{ ft = "Base.HuntingMag3", recipes = { "Make Snare" } })
+            SIM.player.books = { "Base.BookCarpentry1", "Base.HuntingMag3" }
+            SIM.put(inv, SIM.item{ ft = "Base.Magazine_Popular", modData = { printMedia = { title = "Base.Magazine_Fishing_1" } } })
+        """)
+        items = {g["ft"]: g for g in self.tool("player_snapshot")["inventory"]["items"]}
+        mag = items["Base.SmithingMag2"]
+        self.assertEqual((mag["read"], mag["teaches"], mag["unknownRecipes"]), (False, 2, ["Make Nails"]))
+        sch = items["Base.MeleeWeaponSchematic"]
+        self.assertEqual((sch["read"], sch["teaches"], sch["unknownRecipes"]), (False, 2, ["Make Spear"]))
+        self.assertTrue(items["Base.HuntingMag3"]["read"])               # finished: in getAlreadyReadBook()
+        self.assertEqual(items["Base.HuntingMag3"]["unknownRecipes"], ["Make Snare"])
+        self.assertTrue(items["Base.Magazine_Popular"]["read"])          # print media read by title
+        self.lua("SIM.player.recipes = { 'Make Nails', 'Basic Mechanics', 'Make Spear', 'Make Metal Walls' }")
+        items = {g["ft"]: g for g in self.tool("player_snapshot")["inventory"]["items"]}
+        self.assertTrue(items["Base.SmithingMag2"]["read"])
+        self.assertEqual(items["Base.SmithingMag2"]["unknownRecipes"], [])
+        self.assertTrue(items["Base.MeleeWeaponSchematic"]["read"])
+
     # --- loot panel observation -------------------------------------------------------
     def test_loot_panel_recorded_after_debounce_once(self):
         self.lua("SIM.show({SIM.counter, SIM.wardrobe})")

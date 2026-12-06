@@ -13,7 +13,8 @@ install both side by side.
 - **Memory only.** The mod records a container only when it is the **selected, visible, expanded** container in the
   player's loot panel: furniture, a vehicle part (trunk, glove box, seats), a bag on the floor, or the floor itself.
   Containers you only walk past are never read, even when their chunk is loaded. The player's own inventory, nested
-  bags included, is read on request.
+  bags included, is read on request. Hidden state the game does not show you, such as a Knox infection before
+  symptoms, is never reported.
 - **No cheats.** The game side has only read-only tools plus on-screen hints: `ping`, `status`, `tools_list`,
   `player_snapshot`, `loot_panel`, `callout` and `clear_callouts`. It has no Lua execution, spawning, teleporting,
   editing or god mode.
@@ -27,7 +28,7 @@ install both side by side.
 | Tool | Needs the game | What it does |
 |---|---|---|
 | `qm_status` | no | Bridge state, active save, player position and ledger counts. |
-| `qm_player` | yes | Location (room, building, zone, base tags), body, moodles and stats, skills (level, XP, boost, multiplier), traits, and inventory with nested bags plus worn and attached items. `full=true` adds known recipes and read books, magazines and media. |
+| `qm_player` | yes | Location (room, building, zone, base tags), visible body status (no hidden infection), moodles and stats, skills (level, XP, boost, multiplier), traits, and inventory with nested bags plus worn and attached items. `inventory.weight`/`maxWeight` match the inventory header (encumbrance after worn-bag reductions). `full=true` adds known recipes and read books, magazines and media. |
 | `qm_loot` | yes | The loot panel's selected container. Each item group is annotated with its carried count, base stock, any shopping-list match, read and recipe status, and hints. Use it for "keep or junk?". |
 | `qm_find` | no | Where has the player seen an item? Results are sorted by distance when the game is running. |
 | `qm_stock` | no | Item totals in one tag, or in every base and stash tag (`tag="bases"`). |
@@ -145,5 +146,8 @@ flowchart LR
   - Java collections are read with `size()`/`get()` after `ArrayList.new(coll)`, because Kahlua can't index
     `HashMap$KeySet` or iterator objects.
   - Methods are only called where they exist on B42.21.
+  - Recipe status uses `player:getKnownRecipes():contains(r)` as the vanilla inventory pane does, because B42's
+    `isRecipeKnown(String)` is true even for recipes the player never learned. Items with script `hidden = true`
+    (the visual `Bandage_<BodyPart>` dummies) are skipped like the vanilla pane skips them.
 - `test_qm_mcp.py` covers the MCP: the fair-play gate, ledger folding and restarts, forgetting, the shopping list and
   tags, loot hints, a stdio round trip against a fake game, `--check`, and the installer.

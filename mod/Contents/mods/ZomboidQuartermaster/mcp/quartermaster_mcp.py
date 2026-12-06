@@ -94,7 +94,8 @@ TOOLS = [
                     "nearest non-base places they were seen.",
      "inputSchema": _schema({"player": _PLAYER})},
     {"name": "qm_shopping_set", "title": "Edit shopping list",
-     "description": "action add|update|remove|clear. item is a fullType (Base.Nails) or words ('propane torch'). "
+     "description": "action add|update|remove|clear. item is a fullType (Base.Nails) or words ('propane torch'; "
+                    "volume words such as 'i', 'ii' or '2' match whole words only). "
                     "want = target total (0 clears), note, priority high|normal|low.",
      "inputSchema": _schema({"action": {"type": "string", "enum": ["add", "update", "remove", "clear"]},
                              "item": _STR, "want": _INT, "note": _STR,

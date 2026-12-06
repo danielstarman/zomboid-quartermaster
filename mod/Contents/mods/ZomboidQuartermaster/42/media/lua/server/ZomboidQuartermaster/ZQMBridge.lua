@@ -202,12 +202,14 @@ end
 ---------------------------------------------------------------- observations
 -- Record what a player's loot panel showed. `view` is ZQM.lootView(...) output (from the client in MP).
 -- Only containers whose contents changed since the last record are appended; the MCP keeps the latest per key.
+-- A `flush` view (a container the player just stopped looking at, or just moved items in/out of) is logged but
+-- does not replace the player's latest loot view.
 function Q.recordView(player, view, t)
     if type(view) ~= "table" then return 0 end
     t = t or Q.now()
     local user = player and Q.userOf(player) or "?"
     local wh = Q.worldHours()
-    Q.views[user] = { t = t, wh = wh, view = view }
+    if not view.flush then Q.views[user] = { t = t, wh = wh, view = view } end
     local file = Q.obsFile()
     if not file or type(view.selected) ~= "table" then return 0 end
     local lines = {}

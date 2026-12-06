@@ -346,10 +346,8 @@ class QMSim(unittest.TestCase):
         self.assertEqual(tapes["VHS: Making Sushi at Home"]["carried"], 0)
 
     # --- loot panel observation -------------------------------------------------------
-    def test_loot_panel_recorded_after_debounce_once(self):
+    def test_loot_panel_recorded_on_first_poll_in_single_player(self):
         self.lua("SIM.show({SIM.counter, SIM.wardrobe})")
-        self.poll(1)
-        self.assertEqual(self.obs(), [])          # one identical poll is not enough
         self.poll(1)
         recs = self.obs()
         self.assertEqual(len(recs), 1)
@@ -379,6 +377,93 @@ class QMSim(unittest.TestCase):
         recs = self.obs()
         self.assertEqual(len(recs), 2)
         self.assertEqual({g["ft"]: g for g in recs[1]["items"]}["Base.Nails"]["n"], 11)
+
+    def _counter_nails(self, rec):
+        return {g["ft"]: g for g in rec["items"]}.get("Base.Nails", {}).get("n", 0)
+
+    def test_quick_drop_off_then_close_is_still_recorded(self):
+        self.lua("SIM.show({SIM.counter})")
+        self.poll(1)
+        self.assertEqual(len(self.obs()), 1)
+        # drop three rags in and hit Esc before the next poll
+        self.lua("""
+            for _, it in ipairs(SIM.items(3, { ft = 'Base.RippedSheets', name = 'Ripped Sheets' })) do SIM.put(SIM.counter, it) end
+            SIM.fire('OnContainerUpdate')
+            SIM.hide()
+        """)
+        self.lua("SIM.tick(1, 0.05)")       # under the 0.1 s floor: no poll yet
+        self.lua("SIM.tick(30, 0.1)")
+        recs = self.obs()
+        self.assertEqual(len(recs), 2)
+        self.assertEqual({g["ft"]: g for g in recs[1]["items"]}["Base.RippedSheets"]["n"], 3)
+        self.assertEqual(recs[1]["key"], "w:12,22,0:counter:2:0")
+        # the flush does not pretend the panel is still open
+        self.assertFalse(self.tool("loot_panel")["open"])
+        # the watch lapses: later changes to a closed container are not read
+        reads = self.lua("return SIM.counter.reads")
+        self.lua("SIM.take(SIM.counter, SIM.counter.list[1])")
+        self.poll(10)
+        self.assertEqual(len(self.obs()), 2)
+        self.assertEqual(self.lua("return SIM.counter.reads"), reads)
+
+    def test_switching_tabs_right_after_a_drop_off_records_it(self):
+        self.lua("SIM.show({SIM.counter, SIM.truckBed})")
+        self.poll(1)
+        self.lua("SIM.take(SIM.counter, SIM.counter.list[1]); SIM.show({SIM.counter, SIM.truckBed}, SIM.truckBed)")
+        self.poll(1)
+        by_key = {}
+        for r in self.obs():
+            by_key.setdefault(r["key"], []).append(r)
+        self.assertEqual(self._counter_nails(by_key["w:12,22,0:counter:2:0"][-1]), 11)
+        self.assertIn("v:s12:TruckBed", by_key)
+
+    def test_transfer_into_a_seen_container_updates_the_ledger(self):
+        self.lua("SIM.show({SIM.counter})")
+        self.poll(1)
+        self.lua("SIM.hide()")
+        self.poll(10)                         # well past the linger
+        self.assertEqual(len(self.obs()), 1)
+        # panel shows the truck; the player drags nails from his pocket onto the counter's button
+        self.lua("""
+            SIM.show({SIM.counter, SIM.truckBed}, SIM.truckBed)
+            local nails
+            for _, it in ipairs(SIM.player.inv.list) do if it.spec.ft == 'Base.Nails' then nails = it end end
+            SIM.transfer(nails, SIM.player.inv, SIM.counter)
+        """)
+        self.lua("SIM.tick(5, 0.1)")
+        counter = [r for r in self.obs() if r["key"] == "w:12,22,0:counter:2:0"]
+        self.assertEqual(len(counter), 2)
+        self.assertEqual(self._counter_nails(counter[-1]), 13)
+        self.assertEqual(self.lua("return ISInventoryTransferAction.performed"), 1)
+
+    def test_transfer_into_an_unseen_container_reveals_nothing(self):
+        self.lua("""
+            SIM.show({SIM.counter, SIM.wardrobe})
+            local nails
+            for _, it in ipairs(SIM.player.inv.list) do if it.spec.ft == 'Base.Nails' then nails = it end end
+            SIM.transfer(nails, SIM.player.inv, SIM.wardrobe)
+        """)
+        self.poll(10)
+        self.lua("SIM.hide()")
+        self.poll(10)
+        self.assertEqual(self.lua("return SIM.wardrobe.reads"), 0)
+        self.assertNotIn("Base.WeldingMask", json.dumps(self.obs()))
+        self.assertEqual({r["key"] for r in self.obs()}, {"w:12,22,0:counter:2:0"})
+        self.assertEqual(self.lua("return ISInventoryTransferAction.performed"), 1)
+
+    def test_transfer_by_a_remote_player_is_ignored(self):
+        self.lua("SIM.show({SIM.counter})")
+        self.poll(1)
+        self.lua("SIM.hide()")
+        self.poll(10)
+        self.lua("""
+            local other = SIM.newPlayer('stranger', 12, 22, 0)
+            other.remote = true
+            local it = SIM.put(other.inv, SIM.item({ ft = 'Base.Nails', name = 'Nails', w = 0.01 }))
+            SIM.transfer(it, other.inv, SIM.counter, other)
+        """)
+        self.poll(10)
+        self.assertEqual(len(self.obs()), 1)
 
     def test_only_the_selected_container_is_read(self):
         # the wardrobe is a button in the loot panel but never selected: its contents stay unknown

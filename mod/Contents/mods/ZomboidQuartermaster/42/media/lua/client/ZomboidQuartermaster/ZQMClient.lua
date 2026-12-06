@@ -1,7 +1,8 @@
 -- Zomboid Quartermaster client: watches the player's own loot panel and reports what the player has looked at.
--- Fair play: only the container SELECTED in a visible, expanded loot panel is read (exactly what the player sees).
--- A view is reported only after it has been stable for a few polls, so a container whose items are still
--- arriving from the server (multiplayer) is not recorded as empty.
+-- Fair play: only the container SELECTED in a visible, expanded loot panel is read (exactly what the player sees),
+-- plus, briefly, containers the player has already seen inside and just closed or moved items in or out of.
+-- Single player records a change on the first poll; multiplayer waits until a view has been stable for a few polls,
+-- so a container whose items are still arriving from the server is not recorded as empty.
 if not ZQMJson then pcall(require, "ZomboidQuartermaster/ZQMJson") end
 if not (ZQM and ZQM.lootView) then pcall(require, "ZomboidQuartermaster/ZQMShared") end
 if not (ZQM and ZQM.lootView and ZQMJson) then print("[ZomboidQuartermaster] client: shared files missing"); return end
@@ -17,11 +18,15 @@ for ev, fn in pairs(C.handlers) do if Events[ev] then Events[ev].Remove(fn) end 
 C.handlers = {}
 
 C.POLL = 0.5                 -- seconds between loot-panel polls
-C.STABLE_SP = 2              -- polls a view must stay identical before it is recorded (single player)
-C.STABLE_MP = 3              -- multiplayer: items may still be arriving from the server
+C.STABLE_SP = 1              -- single player: contents are local and synchronous, record on the first poll
+C.STABLE_MP = 3              -- multiplayer: polls a view must stay identical (items may still be arriving)
 C.STABLE_EMPTY_MP = 8        -- multiplayer: an empty container must stay empty this long (polls)
+C.LINGER_SP = 2              -- seconds a container stays watched after the player stops looking / moves items
+C.LINGER_MP = 8
 C.CHUNK = 3000               -- characters per sendClientCommand part
-C.state = C.state or {}      -- playerNum -> {sig, count, sent}
+C.state = C.state or {}      -- playerNum -> {sig, count, sent, c, key}
+C.watch = C.watch or {}      -- playerNum -> key -> {c, untilT, sig, count}
+C.sent = C.sent or {}        -- container key -> signature this client last reported
 C.markers = C.markers or {}  -- {kind, obj, expires}
 C.lastPoll = C.lastPoll or 0
 C.dirty = false
@@ -39,7 +44,13 @@ local function isEmptyView(view)
     return true
 end
 
+local function stableNeed(view)
+    if not isClient() then return C.STABLE_SP end
+    return isEmptyView(view) and C.STABLE_EMPTY_MP or C.STABLE_MP
+end
+
 local function send(player, view)
+    for _, s in ipairs(view.selected) do C.sent[s.key] = s.sig end
     if not isClient() then
         -- single player: the server half lives in this Lua state
         if Q.recordView then Q.recordView(player, view) end
@@ -54,19 +65,57 @@ local function send(player, view)
     end
 end
 
+-- Keep re-reading one container for a short while after the player stopped looking at it or moved items in or out
+-- of it, so a quick drop-off followed by Esc / walking away is still recorded. Callers only pass containers the
+-- player has already seen inside (fair play): the one selected in the loot panel, or one reported this session.
+function C.watchContainer(num, c, key)
+    local w = C.watch[num]
+    if not w then w = {}; C.watch[num] = w end
+    local e = w[key]
+    if not e or e.c ~= c then e = { c = c, count = 0 }; w[key] = e end
+    e.untilT = now() + (isClient() and C.LINGER_MP or C.LINGER_SP)
+end
+
+function C.pollWatch(num, player, t)
+    local w = C.watch[num]
+    if not w then return 0 end
+    local reported, done = 0, {}
+    for key, e in pairs(w) do
+        local snap = Q.snapshotContainer(e.c, player)
+        if not snap or snap.key ~= key then
+            done[#done + 1] = key
+        else
+            if snap.sig == e.sig then e.count = e.count + 1 else e.sig, e.count = snap.sig, 1 end
+            local view = { open = false, flush = true, selected = { snap } }
+            view.sig = key .. "#" .. snap.sig
+            if e.count >= stableNeed(view) and C.sent[key] ~= snap.sig then
+                send(player, view)
+                reported = reported + 1
+            end
+            if t >= e.untilT then done[#done + 1] = key end
+        end
+    end
+    for _, key in ipairs(done) do w[key] = nil end
+    return reported
+end
+
 -- one poll of one local player's loot panel; returns true when the view was reported
 function C.pollPlayer(num, player)
     local view = C.view(num, player)
     local st = C.state[num]
     if not st then st = { count = 0 }; C.state[num] = st end
+    local c = view.open and Q.lootContainer(num) or nil
+    if c ~= st.c and st.c and st.key then
+        C.watchContainer(num, st.c, st.key)        -- switched away or closed: flush any last change
+    end
+    local snap = view.selected[1]
+    if #view.selected == 1 and snap.kind ~= "floor" then st.c, st.key = c, snap.key else st.c, st.key = nil, nil end
     if not view.open or #view.selected == 0 then
         st.sig, st.count = nil, 0
         return false
     end
     if view.sig == st.sig then st.count = st.count + 1 else st.sig, st.count = view.sig, 1 end
-    local need = C.STABLE_SP
-    if isClient() then need = isEmptyView(view) and C.STABLE_EMPTY_MP or C.STABLE_MP end
-    if st.count < need or st.sent == view.sig then return false end
+    if st.count < stableNeed(view) or st.sent == view.sig then return false end
     st.sent = view.sig
     send(player, view)
     return true
@@ -75,15 +124,66 @@ end
 function C.poll()
     local n = getNumActivePlayers and getNumActivePlayers() or 1
     local reported = 0
+    local t = now()
     for num = 0, math.max(n, 1) - 1 do
         local p = getSpecificPlayer(num)
         if p and not p:isDead() then
             local ok, res = pcall(C.pollPlayer, num, p)
             if ok and res then reported = reported + 1
             elseif not ok then print("[ZomboidQuartermaster] poll error: " .. tostring(res)) end
+            local okW, resW = pcall(C.pollWatch, num, p, t)
+            if okW then reported = reported + resW
+            else print("[ZomboidQuartermaster] watch error: " .. tostring(resW)) end
         end
     end
     return reported
+end
+
+---------------------------------------------------------------- transfers
+-- After a local player's ISInventoryTransferAction moves items, re-read the source and destination containers --
+-- but only ones the player has already looked inside: selected in the loot panel, or reported this session.
+-- Dropping something into a never-opened container (e.g. dragged onto its loot-panel button) reveals nothing.
+function C.seenKey(key)
+    return C.sent[key] ~= nil or (Q.lastSig ~= nil and Q.lastSig[key] ~= nil)
+end
+
+function C.onTransfer(action, src, dst)
+    local p = action and action.character
+    if not p or not instanceof(p, "IsoPlayer") or not p:isLocalPlayer() then return end
+    local num = p:getPlayerNum()
+    local selected = Q.lootContainer(num)
+    local any = false
+    for _, c in ipairs({ src or false, dst or false }) do
+        if c then
+            local info = Q.containerInfo(c)
+            if info and (c == selected or C.seenKey(info.key)) then
+                C.watchContainer(num, c, info.key)
+                any = true
+            end
+        end
+    end
+    if any then C.dirty = true end
+end
+
+C.transferHook = C.transferHook or function(self, ...)
+    local src, dst = self.srcContainer, self.destContainer
+    local r = { n = 0 }
+    local function pack(...) r.n = select("#", ...); for i = 1, r.n do r[i] = select(i, ...) end end
+    pack(C.origPerform(self, ...))
+    local ok, err = pcall(C.onTransfer, self, src, dst)
+    if not ok then print("[ZomboidQuartermaster] transfer hook error: " .. tostring(err)) end
+    return unpack(r, 1, r.n)
+end
+
+-- wrap once: re-wrapping after another mod wrapped us would make the two wrappers call each other forever
+function C.installTransferHook()
+    if C.hooked then return true end
+    local A = ISInventoryTransferAction
+    if type(A) ~= "table" or type(A.perform) ~= "function" then return false end
+    C.origPerform = A.perform
+    A.perform = C.transferHook
+    C.hooked = true
+    return true
 end
 
 ---------------------------------------------------------------- callouts
@@ -149,6 +249,8 @@ end
 
 C.handlers.OnContainerUpdate = function() C.dirty = true end
 
+C.handlers.OnGameStart = function() C.installTransferHook() end
+
 C.handlers.OnTick = function()
     local t = now()
     expireMarkers(t)
@@ -162,5 +264,6 @@ end
 for ev, fn in pairs(C.handlers) do
     if Events[ev] then Events[ev].Add(fn) end
 end
+C.installTransferHook()
 
 return C

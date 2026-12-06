@@ -314,7 +314,7 @@ CharacterStat = setmetatable({}, { __index = function(_, k) return k end })
 CharacterTraitDefinition = { getCharacterTraitDefinition = function(t) return { getLabel = function() return t.label end } end }
 
 function SIM.newPlayer(user, x, y, z)
-    local p = { __class = "IsoGameCharacter", user = user, x = x, y = y, z = z,
+    local p = { __class = "IsoGameCharacter", __isa = { IsoPlayer = true }, user = user, x = x, y = y, z = z,
                 levels = { Woodwork = 3, Mechanics = 1 }, xp = { Woodwork = 180.5, Mechanics = 20 },
                 boosts = { Woodwork = 2 }, mults = { Mechanics = 1.5 },
                 recipes = { "Make Metal Walls", "Basic Mechanics" }, readPages = {}, literature = {},
@@ -325,6 +325,7 @@ function SIM.newPlayer(user, x, y, z)
     p.inv = inv
     p.getUsername = function() return p.user end
     p.getPlayerNum = function() return 0 end
+    p.isLocalPlayer = function() return not p.remote end
     p.getX = function() return p.x end
     p.getY = function() return p.y end
     p.getZ = function() return p.z end
@@ -419,6 +420,23 @@ function SIM.show(containers, selected)
     SIM.loot.inventoryPane.inventory = selected or containers[1]
 end
 function SIM.hide() SIM.loot.inventoryPane.inventory = nil; SIM.loot.backpacks = {} end
+
+---------------------------------------------------------------- vanilla ISInventoryTransferAction (single player)
+ISInventoryTransferAction = { performed = 0 }
+ISInventoryTransferAction.__index = ISInventoryTransferAction
+function ISInventoryTransferAction:new(character, item, src, dest)
+    return setmetatable({ character = character, item = item, srcContainer = src, destContainer = dest }, self)
+end
+function ISInventoryTransferAction:perform()
+    ISInventoryTransferAction.performed = ISInventoryTransferAction.performed + 1
+    SIM.take(self.srcContainer, self.item)
+    SIM.put(self.destContainer, self.item)
+    SIM.fire("OnContainerUpdate")
+end
+-- the player moves `item` from `src` to `dest` (what dragging it in the inventory / loot panel does)
+function SIM.transfer(item, src, dest, character)
+    return ISInventoryTransferAction:new(character or SIM.player, item, src, dest):perform()
+end
 
 ---------------------------------------------------------------- callouts
 HaloTextHelper = { addText = function(p, text) SIM.halos[#SIM.halos + 1] = text end }

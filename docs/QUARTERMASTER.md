@@ -12,7 +12,8 @@ install both side by side.
 
 - **Memory only.** The mod records a container only when it is the **selected, visible, expanded** container in the
   player's loot panel: furniture, a vehicle part (trunk, glove box, seats), a bag on the floor, or the floor itself.
-  Containers you only walk past are never read, even when their chunk is loaded. The player's own inventory, nested
+  Containers you only walk past are never read, even when their chunk is loaded. A container you just closed or moved
+  items into is re-read briefly only if you have already seen inside it. The player's own inventory, nested
   bags included, is read on request. Hidden state the game does not show you, such as a Knox infection before
   symptoms, is never reported.
 - **No cheats.** The game side has only read-only tools plus on-screen hints: `ping`, `status`, `tools_list`,
@@ -102,11 +103,18 @@ flowchart LR
   M <--> Q
 ```
 
-- **Seen-container ledger.** `ZQMClient` checks the loot panel twice a second. When the selected container's contents
-  stay unchanged for two polls (three in multiplayer, eight for an empty container), the bridge appends one JSON line
+- **Seen-container ledger.** `ZQMClient` checks the loot panel twice a second, and again right after any container
+  update. In single player a change to the selected container is recorded on the next check. In multiplayer the
+  contents must stay unchanged for three checks (eight for an empty container), so items still arriving from the
+  server aren't recorded as missing. Each record is one JSON line appended
   to `zqm_obs_<saveId>.log`. That line holds the key, kind, container type, room, building, x/y/z (or the vehicle id
   and part), the grouped items, the wall time and the world hours. Identical views aren't written again. In the
   ledger the latest line per key wins, and an empty floor square drops out.
+- **Quick drop-offs.** After you close the panel or switch tabs, the container you were looking at stays watched for
+  about 2 s (8 s in multiplayer). The same happens after you move items into or out of a container with the vanilla
+  transfer action, even by dragging them onto its loot-panel button. A last-second change is still recorded. The
+  transfer hook only re-reads containers you have already looked inside: the selected one, or one recorded this
+  session. Dropping something into a container you've never opened reveals nothing about what else is in it.
 - **Container keys.**
   - `w:x,y,z:ctype:objIdx:cIdx`: furniture.
   - `v:s<sqlId>:<partId>`: a vehicle part.

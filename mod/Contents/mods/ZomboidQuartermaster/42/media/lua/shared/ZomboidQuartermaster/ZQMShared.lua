@@ -434,16 +434,21 @@ local function pageVisible(page)
     return true
 end
 
+-- The container selected in the player's visible, expanded loot panel (nil when closed). Floor included.
+function Q.lootContainer(playerNum)
+    local page = lootPage(playerNum or 0)
+    if not page or not pageVisible(page) then return nil, page end
+    local pane = page.inventoryPane
+    return pane and pane.inventory, page
+end
+
 -- What the player's loot panel shows right now. Only the SELECTED container's contents are read.
 -- Returns { open = bool, selected = {snapshots...}, nearby = {{name, ctype}...} }.
 function Q.lootView(playerNum, player)
     playerNum = playerNum or 0
     player = player or (getSpecificPlayer and getSpecificPlayer(playerNum))
     local view = { open = false, selected = {}, nearby = {} }
-    local page = lootPage(playerNum)
-    if not page or not pageVisible(page) then return view end
-    local pane = page.inventoryPane
-    local c = pane and pane.inventory
+    local c, page = Q.lootContainer(playerNum)
     if not c then return view end
     view.open = true
     if type(page.backpacks) == "table" then

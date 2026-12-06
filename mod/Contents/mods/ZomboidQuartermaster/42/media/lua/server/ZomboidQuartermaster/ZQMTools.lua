@@ -63,6 +63,7 @@ end
 local function itemBrief(item, p)
     if not item then return nil end
     local out = { ft = try(function() return item:getFullType() end), name = try(function() return item:getDisplayName() end) }
+    out.parts = Q.weaponParts(item)
     local fl = Q.fluidInfo(item, p)
     if fl then
         out.fluid, out.tainted = fl.label, fl.tainted
@@ -137,14 +138,53 @@ local function statsOf(p)
     return out
 end
 
+local function visibleWound(bp, doctorLevel)
+    local bandaged, stitched, splint = bp:bandaged(), bp:stitched(), bp:getSplintFactor()
+    if not (bp:HasInjury() or bandaged or stitched or splint > 0
+        or bp:getAdditionalPain() > 10 or bp:getStiffness() > 5) then return nil end
+
+    local w = {}
+    if bp:scratched() then w.scratched = true end
+    if bp:isCut() then w.cut = true end
+    if bp:bitten() then w.bitten = true end
+    if bp:deepWounded() then w.deepWounded = true end
+    if bp:bleeding() then w.bleeding = true end
+    if stitched then w.stitched = true end
+    if splint > 0 then w.splinted = true
+    elseif splint == 0 and bp:getFractureTime() > 0 then w.fractured = true end
+    if bandaged then
+        w.bandaged = true
+        if bp:getBandageLife() <= 0 then w.bandageDirty = true end
+    else
+        if bp:getBurnTime() > 0 then w.burned = true end
+        if bp:haveGlass() then w.lodgedGlass = true end
+        if bp:haveBullet() then w.lodgedBullet = true end
+        -- Match the normal Health panel's First Aid threshold for local wound infection.
+        if bp:isInfectedWound() and (doctorLevel > 8 or bp:getWoundInfectionLevel() * 10 >= 2.5 - doctorLevel) then
+            w.woundInfected = true
+        end
+    end
+    for _ in pairs(w) do
+        w.part = BodyPartType.ToString(bp:getType())
+        return w
+    end
+end
+
 local function bodyOf(p)
     local bd = try(function() return p:getBodyDamage() end)
     if not bd then return nil end
+    local wounds = {}
+    local doctorLevel = p:getPerkLevel(Perks.Doctor)
+    each(bd:getBodyParts(), function(bp)
+        local wound = bp and visibleWound(bp, doctorLevel)
+        if wound then wounds[#wounds + 1] = wound end
+    end)
     return {
         health = round(try(function() return bd:getOverallBodyHealth() end) or 0, 1),
         -- no infection state: the Knox infection is hidden until symptoms show (fair play)
         bleedingParts = try(function() return bd:getNumPartsBleeding() end),
         asleep = try(function() return p:isAsleep() end),
+        wounds = #wounds > 0 and J.array(wounds) or nil,
     }
 end
 

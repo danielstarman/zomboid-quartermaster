@@ -25,6 +25,7 @@ Q.tools = Q.tools or {}
 Q.handlers = Q.handlers or {}
 Q.views = Q.views or {}            -- user -> latest loot view pushed by that player's client {t, wh, view}
 Q.lastSig = Q.lastSig or {}        -- container key -> signature last written to the observation log
+Q.lastVehiclePos = Q.lastVehiclePos or {}  -- vehicle id -> last position written for any of its parts
 Q.chunks = Q.chunks or {}          -- user -> {id, parts} for multi-part client observations (MP)
 
 for ev, fn in pairs(Q.handlers) do if Events[ev] then Events[ev].Remove(fn) end end
@@ -201,7 +202,7 @@ end
 
 ---------------------------------------------------------------- observations
 -- Record what a player's loot panel showed. `view` is ZQM.lootView(...) output (from the client in MP).
--- Only containers whose contents changed since the last record are appended; the MCP keeps the latest per key.
+-- Append content changes and vehicle movement; the MCP keeps the latest contents per key.
 -- A `flush` view (a container the player just stopped looking at, or just moved items in/out of) is logged but
 -- does not replace the player's latest loot view.
 function Q.recordView(player, view, t)
@@ -214,13 +215,17 @@ function Q.recordView(player, view, t)
     if not file or type(view.selected) ~= "table" then return 0 end
     local lines = {}
     for _, snap in ipairs(view.selected) do
-        if type(snap) == "table" and type(snap.key) == "string" and Q.lastSig[snap.key] ~= snap.sig then
-            Q.lastSig[snap.key] = snap.sig
-            local rec = {}
-            for k, v in pairs(snap) do if k ~= "sig" then rec[k] = v end end
-            rec.t, rec.wh, rec.user = t, wh, user
-            if type(rec.items) ~= "table" or #rec.items == 0 then rec.items = J.array({}) end
-            lines[#lines + 1] = J.encode(rec)
+        if type(snap) == "table" and type(snap.key) == "string" then
+            local vehiclePos = Q.vehiclePositionKey(snap)
+            if Q.lastSig[snap.key] ~= snap.sig or (vehiclePos and Q.lastVehiclePos[snap.vehicle] ~= vehiclePos) then
+                Q.lastSig[snap.key] = snap.sig
+                if vehiclePos then Q.lastVehiclePos[snap.vehicle] = vehiclePos end
+                local rec = {}
+                for k, v in pairs(snap) do if k ~= "sig" then rec[k] = v end end
+                rec.t, rec.wh, rec.user = t, wh, user
+                if type(rec.items) ~= "table" or #rec.items == 0 then rec.items = J.array({}) end
+                lines[#lines + 1] = J.encode(rec)
+            end
         end
     end
     if #lines > 0 then writeFile(file, table.concat(lines, "\n") .. "\n", true) end

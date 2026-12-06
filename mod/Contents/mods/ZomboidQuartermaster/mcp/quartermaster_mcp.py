@@ -57,7 +57,7 @@ TOOLS = [
      "description": "Is the game running, which save is active, where the player is, and ledger counts.",
      "inputSchema": _schema()},
     {"name": "qm_player", "title": "Player snapshot (live)",
-     "description": "The player's character: location (room/building/zone, base tags), body/moodles/stats, skills "
+     "description": "The player's character: location (room/building/zone, base tags), body (visible wounds), moodles/stats, skills "
                     "(level, xp, boost, multiplier), traits, inventory with nested bags, equipped/worn/attached items, "
                     "knowledge counts. full=true also lists known recipes and read books/magazines.",
      "inputSchema": _schema({"player": _PLAYER, "full": _BOOL})},
@@ -67,7 +67,8 @@ TOOLS = [
                     "status and hints. Use it to answer 'keep or junk?'.",
      "inputSchema": _schema({"player": _PLAYER})},
     {"name": "qm_find", "title": "Find in ledger",
-     "description": "Where has the player seen an item? Words are matched against item name, fullType and category. "
+     "description": "Where has the player seen an item? Use an exact fullType or whole words from the item name, "
+                    "fullType, category or fluid name. "
                     "Results are sorted by distance from the player when the game is running.",
      "inputSchema": _schema({"query": _STR, "tag": dict(_STR, description="limit to a tag name, or 'bases'"),
                              "radius": dict(_NUM, description="only containers within this many tiles of the player"),
@@ -94,8 +95,8 @@ TOOLS = [
                     "nearest non-base places they were seen.",
      "inputSchema": _schema({"player": _PLAYER})},
     {"name": "qm_shopping_set", "title": "Edit shopping list",
-     "description": "action add|update|remove|clear. item is a fullType (Base.Nails) or words ('propane torch'; "
-                    "volume words such as 'i', 'ii' or '2' match whole words only). "
+     "description": "action add|update|remove|clear. item is an exact fullType (Base.Nails) or whole words "
+                    "('propane torch'; simple plurals match). "
                     "want = target total (0 clears), note, priority high|normal|low.",
      "inputSchema": _schema({"action": {"type": "string", "enum": ["add", "update", "remove", "clear"]},
                              "item": _STR, "want": _INT, "note": _STR,

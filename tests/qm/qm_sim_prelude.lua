@@ -210,6 +210,16 @@ function SIM.item(spec)
     SIM.nextId = SIM.nextId + 1
     local it = { __class = "InventoryItem", id = SIM.nextId, spec = spec }
     if spec.skill ~= nil or spec.recipes ~= nil or spec.lit == true or spec.modData ~= nil then it.__isa = { Literature = true } end
+    if spec.weaponParts then
+        it.__class = "HandWeapon"
+        it.getAllWeaponParts = function()
+            local parts = {}
+            for i, name in ipairs(spec.weaponParts) do
+                parts[i] = { getDisplayName = function() return name end }
+            end
+            return SIM.jlist(parts)
+        end
+    end
     it.getID = function() return it.id end
     it.getFullType = function() return spec.ft end
     it.getDisplayName = function() return spec.name or spec.ft end
@@ -304,7 +314,7 @@ local function perk(id, label, parent)
     return { id = id, label = label, parent = parent, getId = function() return id end,
              getParent = function(self) return self.parent end }
 end
-Perks = { None = perk("None", "None", nil) }
+Perks = { None = perk("None", "None", nil), Doctor = perk("Doctor", "First Aid", nil) }
 local crafting = perk("Crafting", "Crafting", Perks.None)
 local carpentry = perk("Woodwork", "Carpentry", crafting)
 local mechanics = perk("Mechanics", "Mechanics", crafting)
@@ -312,6 +322,41 @@ PerkFactory.PerkList = SIM.jlist({ Perks.None, crafting, carpentry, mechanics })
 MoodleType = setmetatable({}, { __index = function(_, k) return k end })
 CharacterStat = setmetatable({}, { __index = function(_, k) return k end })
 CharacterTraitDefinition = { getCharacterTraitDefinition = function(t) return { getLabel = function() return t.label end } end }
+
+local function hiddenInfection()
+    SIM.hiddenInfectionReads = (SIM.hiddenInfectionReads or 0) + 1
+    error("hidden Knox infection was queried")
+end
+
+BodyPartType = { ToString = function(part) return part.id end }
+function SIM.bodyPart(id, s)
+    return {
+        getType = function() return { id = id } end,
+        HasInjury = function()
+            return s.scratched or s.cut or s.bitten or s.deepWounded or s.bleeding or s.fracture
+                or s.burn or s.bullet or false
+        end,
+        bandaged = function() return s.bandageLife ~= nil end,
+        getBandageLife = function() return s.bandageLife end,
+        stitched = function() return s.stitched == true end,
+        getSplintFactor = function() return s.splinted and 1 or 0 end,
+        getAdditionalPain = function() return s.pain or 0 end,
+        getStiffness = function() return s.stiffness or 0 end,
+        scratched = function() return s.scratched == true end,
+        isCut = function() return s.cut == true end,
+        bitten = function() return s.bitten == true end,
+        deepWounded = function() return s.deepWounded == true end,
+        bleeding = function() return s.bleeding == true end,
+        getFractureTime = function() return s.fracture and 1 or 0 end,
+        getBurnTime = function() return s.burn and 1 or 0 end,
+        haveGlass = function() return s.glass == true end,
+        haveBullet = function() return s.bullet == true end,
+        isInfectedWound = function() return s.woundInfection ~= nil end,
+        getWoundInfectionLevel = function() return s.woundInfection end,
+        IsInfected = hiddenInfection, isInfected = hiddenInfection,
+        isFakeInfected = hiddenInfection, getInfectionLevel = hiddenInfection,
+    }
+end
 
 function SIM.newPlayer(user, x, y, z)
     local p = { __class = "IsoGameCharacter", __isa = { IsoPlayer = true }, user = user, x = x, y = y, z = z,
@@ -356,7 +401,13 @@ function SIM.newPlayer(user, x, y, z)
         end
         return { getItems = function() return SIM.jlist(list) end }
     end
-    p.getAttachedItems = function() return SIM.jlist({}) end
+    p.getAttachedItems = function()
+        local list = {}
+        for i, a in ipairs(p.attached or {}) do
+            list[i] = { getItem = function() return a.item end, getLocation = function() return a.location end }
+        end
+        return SIM.jlist(list)
+    end
     p.getXp = function()
         return { getXP = function(_, pk) return p.xp[pk.id] or 0 end,
                  getPerkBoost = function(_, pk) return p.boosts[pk.id] or 0 end,
@@ -371,8 +422,15 @@ function SIM.newPlayer(user, x, y, z)
     p.getMoodles = function() return { getMoodleLevel = function(_, mt) return SIM.moodles[mt] or 0 end } end
     p.getStats = function() return { get = function(_, s) return SIM.stats[s] end } end
     p.getBodyDamage = function()
-        return { getOverallBodyHealth = function() return 87.25 end, IsInfected = function() return false end,
-                 getNumPartsBleeding = function() return 0 end }
+        return { getOverallBodyHealth = function() return 87.25 end,
+                 getBodyParts = function() return SIM.jlist(p.bodyParts) end,
+                 getNumPartsBleeding = function()
+                     local n = 0
+                     for _, bp in ipairs(p.bodyParts or {}) do if bp:bleeding() then n = n + 1 end end
+                     return n
+                 end,
+                 IsInfected = hiddenInfection, isInfected = hiddenInfection,
+                 isFakeInfected = hiddenInfection, getInfectionLevel = hiddenInfection }
     end
     p.getKnownRecipes = function() return SIM.jlist(p.recipes) end
     -- B42.21: isRecipeKnown(String) is also true for recipes the player has never learned

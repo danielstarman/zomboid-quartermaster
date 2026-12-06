@@ -72,7 +72,7 @@ def seed_world(d, live=True):
                                                     item("Base.Nails", "Nails", 50, cat="Material")],
                         x=400, y=300, room="toolstore", building="b9"),
                obs_line("v:s12:TruckBed", [item("Base.Sheet", "Sheet", 2)], kind="vehicle", x=130, y=100,
-                        vscript="Base.PickUpTruck", part="TruckBed"),
+                        vehicle="s12", vscript="Base.PickUpTruck", part="TruckBed"),
                obs_line("f:120,100,0", [], kind="floor", x=120, y=100))
 
 
@@ -274,6 +274,37 @@ class TestLedger(Base):
             f.write('], "x": 1, "y": 1}\n')
         self.assertEqual(qm.summary()["containers"], 5)
 
+    def test_vehicle_observations_relocate_only_known_parts_and_bags(self):
+        seed_world(self.dir)
+        seat, bag, glove, other = "v:s12:SeatRearLeft", "i:63", "v:s12:GloveBox", "v:s13:TruckBed"
+        append_obs(self.dir,
+                   obs_line(seat, [], kind="vehicle", vehicle="s12", part="SeatRearLeft",
+                            x=130, y=100, zone="ParkingStall", t=1),
+                   obs_line(bag, [item("Base.Bandage", "Bandage", 3)], kind="bag", vehicle="s12", inside=seat,
+                            x=130, y=100, zone="ParkingStall", t=2),
+                   obs_line(other, [], kind="vehicle", vehicle="s13", x=130, y=100, zone="ParkingStall"))
+        qm = Quartermaster(self.dir)
+        led = qm.ledger()
+        keys = set(led.containers)
+        append_obs(self.dir, obs_line(glove, [], kind="vehicle", vehicle="s12", part="GloveBox",
+                                     x=190, y=120, z=1, zone="TownZone"))
+        self.assertEqual(led.refresh(), 1)
+        self.assertEqual(set(led.containers), keys | {glove})
+        for key in (seat, bag, glove, "v:s12:TruckBed"):
+            rec = led.containers[key]
+            self.assertEqual((rec["x"], rec["y"], rec["z"], rec["zone"]), (190, 120, 1, "TownZone"))
+        self.assertEqual((led.containers[seat]["t"], led.containers[bag]["t"]), (1, 2))
+        self.assertEqual(led.containers[bag]["inside"], seat)
+        self.assertEqual(led.containers[bag]["items"][0]["n"], 3)
+        self.assertEqual(led.containers[other]["x"], 130)
+        self.assertEqual(led.containers["w:101,100,0:crate:1:0"]["x"], 101)
+
+        append_obs(self.dir, obs_line(bag, [], kind="bag", vehicle="s12", inside=seat, x=175, y=0))
+        self.assertEqual(led.refresh(), 1)
+        self.assertEqual((led.containers[seat]["x"], led.containers[seat]["y"], led.containers[seat]["z"],
+                          led.containers[seat]["zone"]), (175, 0, 0, "TownZone"))
+        self.assertEqual(Quartermaster(self.dir).ledger().containers, led.containers)
+
     def test_forget_until_seen_again(self):
         seed_world(self.dir)
         qm = Quartermaster(self.dir)
@@ -336,9 +367,51 @@ class TestShoppingAndTags(Base):
         self.assertTrue(entry_matches(want, e1))
         self.assertFalse(entry_matches(want, e2))
         self.assertTrue(entry_matches({"item": "electrical ii"}, e2))
-        self.assertTrue(entry_matches({"item": "elec"}, e2))           # other words still match partially
+        self.assertFalse(entry_matches({"item": "elec"}, e2))
         self.assertTrue(entry_matches({"item": "welding 1"}, weld1))
         self.assertFalse(entry_matches({"item": "welding 1"}, weld10))
+        self.assertFalse(entry_matches({"item": "electrical iv"}, e2))
+
+    def test_whole_words_plurals_and_exact_types_in_search_and_shopping(self):
+        seed_world(self.dir)
+        items = [
+            item("Base.Jacket_WhiteTINT", "Jacket", 1),
+            item("Base.Saucepan", "Saucepan", 1),
+            item("Base.Potato", "Potato", 1),
+            item("Base.NailsBox", "Box of Nails", 1),
+            item("Base.PetrolCan", "Gas Can", 1, fluid="Petrol"),
+            item("Base.JerryCan", "Jerrycan of Gas", 1),
+            item("Base.ShotgunShells", "12g Round", 6, cat="Ammo"),
+            item("Base.Shotgun", "JS-2000 Shotgun", 1, cat="Weapon", parts=["Red Dot Sight"]),
+        ]
+        append_obs(self.dir, obs_line("w:105,100,0:crate:1:0", items, x=105, y=100))
+        qm = Quartermaster(self.dir)
+        qm.tag_set("Home", kind="base", radius=10)
+        expected = {
+            "jack": set(), "saw": set(), "pot": set(),
+            "white tint": {"Base.Jacket_WhiteTINT"},
+            "nails": {"Base.Nails", "Base.NailsBox"},
+            "boxes nail": {"Base.NailsBox"},
+            "BASE.NAILS": {"Base.Nails"},
+            "gas can": {"Base.PetrolCan", "Base.JerryCan"},
+            "jerrycan": {"Base.JerryCan"},
+            "gas can petrol": {"Base.PetrolCan"},
+            "shotgun": {"Base.Shotgun"},
+            "shotgun shells": {"Base.ShotgunShells"},
+            "Base.ShotgunShells": {"Base.ShotgunShells"},
+        }
+        for q, fts in expected.items():
+            with self.subTest(query=q):
+                self.assertEqual({r["ft"] for r in qm.find(q)["results"]}, fts)
+                qm.shopping_set("add", q)
+        rows = {e["item"]: e for e in qm.shopping_view(carried=items)["entries"]}
+        for q in ("jack", "saw", "pot"):
+            self.assertEqual((rows[q]["atBases"], rows[q]["carried"]), (0, 0))
+        for q, counts in {"nails": (501, 1), "boxes nail": (1, 1), "BASE.NAILS": (500, 0), "gas can": (2, 2),
+                          "gas can petrol": (1, 1),
+                          "shotgun": (1, 1), "Base.ShotgunShells": (6, 6)}.items():
+            self.assertEqual((rows[q]["atBases"], rows[q]["carried"]), counts)
+        self.assertEqual(qm.find("shotgun")["results"][0]["parts"], ["Red Dot Sight"])
 
     def test_fluid_containers_stock_find_and_hints(self):
         seed_world(self.dir)

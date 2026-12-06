@@ -231,8 +231,42 @@ class QMSim(unittest.TestCase):
         self.lua("SIM.player.inv.capacityWeight = 9.876; SIM.player.maxWeight = 12")
         snap = self.tool("player_snapshot")
         self.assertNotIn("infected", snap["body"])       # hidden Knox infection is never exposed
+        self.assertNotIn("wounds", snap["body"])
         self.assertIn("health", snap["body"])
         self.assertEqual((snap["inventory"]["weight"], snap["inventory"]["maxWeight"]), (9.88, 12))
+
+    def test_player_wounds_follow_health_panel_visibility(self):
+        self.lua("""
+            SIM.player.bodyParts = {
+                SIM.bodyPart("Hand_L", { scratched = true, cut = true, bleeding = true, glass = true }),
+                SIM.bodyPart("ForeArm_R", { bitten = true, deepWounded = true, burn = true, bullet = true }),
+                SIM.bodyPart("Head", { stitched = true, woundInfection = 0.3 }),
+                SIM.bodyPart("UpperLeg_R", { fracture = true }),
+                SIM.bodyPart("LowerLeg_R", { fracture = true, splinted = true }),
+                SIM.bodyPart("Torso_Upper", {
+                    bandageLife = 0, burn = true, glass = true, bullet = true, woundInfection = 0.9 }),
+                SIM.bodyPart("Torso_Lower", { bandageLife = 5 }),
+                SIM.bodyPart("Neck", { scratched = true, woundInfection = 0.1 }),
+                SIM.bodyPart("Foot_L", { pain = 20 }),
+                SIM.bodyPart("Foot_R", {}),
+            }
+        """)
+        body = self.tool("player_snapshot")["body"]
+        self.assertEqual(body["bleedingParts"], 1)
+        self.assertEqual(body["wounds"], [
+            {"part": "Hand_L", "scratched": True, "cut": True, "bleeding": True, "lodgedGlass": True},
+            {"part": "ForeArm_R", "bitten": True, "deepWounded": True, "burned": True, "lodgedBullet": True},
+            {"part": "Head", "stitched": True, "woundInfected": True},
+            {"part": "UpperLeg_R", "fractured": True},
+            {"part": "LowerLeg_R", "splinted": True},
+            {"part": "Torso_Upper", "bandaged": True, "bandageDirty": True},
+            {"part": "Torso_Lower", "bandaged": True},
+            {"part": "Neck", "scratched": True},
+        ])
+        self.lua("SIM.player.levels.Doctor = 2")
+        body = self.tool("player_snapshot")["body"]
+        self.assertEqual(body["wounds"][-1], {"part": "Neck", "scratched": True, "woundInfected": True})
+        self.assertEqual(self.lua("return SIM.hiddenInfectionReads or 0"), 0)
 
     def test_hidden_bandage_dummies_are_not_items(self):
         self.lua("""
@@ -251,11 +285,16 @@ class QMSim(unittest.TestCase):
         # isRecipeKnown(String) is always true in the sim (as in B42.21): read status must not rely on it
         self.lua("""
             local inv = SIM.player.inv
+            SIM.put(inv, SIM.item{ ft = "Base.BookCarpentry1", skill = "Woodwork", pages = 220 })
             SIM.put(inv, SIM.item{ ft = "Base.SmithingMag2", recipes = { "Make Nails", "Basic Mechanics" } })
             SIM.put(inv, SIM.item{ ft = "Base.MeleeWeaponSchematic", modData = { learnedRecipe = "Make Spear" } })
             SIM.put(inv, SIM.item{ ft = "Base.MeleeWeaponSchematic", modData = { learnedRecipe = "Make Metal Walls" } })
             SIM.put(inv, SIM.item{ ft = "Base.HuntingMag3", recipes = { "Make Snare" } })
-            SIM.player.books = { "Base.BookCarpentry1", "Base.HuntingMag3" }
+            SIM.player.books = { "Base.BookCarpentry1", "Base.HuntingMag3", "Base.MeleeWeaponSchematic" }
+            for _, ft in ipairs({ "Base.ArmorSchematic", "Base.SurvivalSchematic" }) do
+                SIM.put(inv, SIM.item{ ft = ft, modData = { learnedRecipe = "Make Spear" } })
+                SIM.player.books[#SIM.player.books + 1] = ft
+            end
             SIM.put(inv, SIM.item{ ft = "Base.Magazine_Popular", modData = { printMedia = { title = "Base.Magazine_Fishing_1" } } })
         """)
         items = {g["ft"]: g for g in self.tool("player_snapshot")["inventory"]["items"]}
@@ -263,14 +302,60 @@ class QMSim(unittest.TestCase):
         self.assertEqual((mag["read"], mag["teaches"], mag["unknownRecipes"]), (False, 2, ["Make Nails"]))
         sch = items["Base.MeleeWeaponSchematic"]
         self.assertEqual((sch["read"], sch["teaches"], sch["unknownRecipes"]), (False, 2, ["Make Spear"]))
-        self.assertTrue(items["Base.HuntingMag3"]["read"])               # finished: in getAlreadyReadBook()
-        self.assertEqual(items["Base.HuntingMag3"]["unknownRecipes"], ["Make Snare"])
+        self.assertEqual((items["Base.HuntingMag3"]["read"], items["Base.HuntingMag3"]["unknownRecipes"]),
+                         (False, ["Make Snare"]))
+        for ft in ("Base.ArmorSchematic", "Base.SurvivalSchematic"):
+            self.assertEqual((items[ft]["read"], items[ft]["unknownRecipes"]), (False, ["Make Spear"]))
         self.assertTrue(items["Base.Magazine_Popular"]["read"])          # print media read by title
+        self.assertTrue(items["Base.BookCarpentry1"]["read"])             # skill books still honor fullType history
         self.lua("SIM.player.recipes = { 'Make Nails', 'Basic Mechanics', 'Make Spear', 'Make Metal Walls' }")
         items = {g["ft"]: g for g in self.tool("player_snapshot")["inventory"]["items"]}
         self.assertTrue(items["Base.SmithingMag2"]["read"])
         self.assertEqual(items["Base.SmithingMag2"]["unknownRecipes"], [])
         self.assertTrue(items["Base.MeleeWeaponSchematic"]["read"])
+
+    def test_empty_bags_and_containers_encode_item_arrays(self):
+        self.lua("""
+            local empty = SIM.item{ ft = "Base.Bag_DuffelBag", bag = "Bag_DuffelBag" }
+            SIM.put(SIM.player.inv, empty)
+            local crate = SIM.furniture(SIM.kitchen, "crate", {})
+            SIM.show({crate})
+        """)
+        inv = self.tool("player_snapshot")["inventory"]
+        bag = next(b for b in inv["bags"] if b["ft"] == "Base.Bag_DuffelBag")
+        self.assertEqual(bag["items"], [])
+        self.assertEqual(self.tool("loot_panel")["containers"][0]["items"], [])
+        self.assertEqual(self.obs()[0]["items"], [])
+
+    def test_firearm_parts_in_equipped_attached_and_observed_items(self):
+        self.lua("""
+            local equipped = SIM.item{ ft = "Base.Pistol", weaponParts = { "Tritium Pistol Sights", "Red Dot Sight" } }
+            local attached = SIM.item{ ft = "Base.Pistol", weaponParts = {} }
+            local inv = SIM.player.inv
+            SIM.put(inv, equipped)
+            SIM.put(inv, attached)
+            SIM.player.primary = equipped
+            SIM.player.attached = { { item = attached, location = "Holster Right" } }
+        """)
+        inv = self.tool("player_snapshot")["inventory"]
+        parts = ["Red Dot Sight", "Tritium Pistol Sights"]
+        self.assertEqual(inv["equipped"]["primary"]["parts"], parts)
+        self.assertNotIn("parts", inv["attached"][0])
+        pistols = [g for g in inv["items"] if g["ft"] == "Base.Pistol"]
+        self.assertEqual([(g["n"], g.get("parts")) for g in pistols], [(1, None), (1, parts)])
+        self.lua("""
+            local gun = SIM.item{ ft = "Base.Pistol", weaponParts = { "Tritium Pistol Sights" } }
+            SWAPPED = gun.spec
+            SIM.put(SIM.counter, gun)
+            SIM.show({SIM.counter})
+        """)
+        self.poll()
+        self.lua("SWAPPED.weaponParts[1] = 'Red Dot Sight'")
+        self.poll()
+        pistols = [it for rec in self.obs() for it in rec["items"] if it["ft"] == "Base.Pistol"]
+        self.assertEqual([g["parts"] for g in pistols], [["Tritium Pistol Sights"], ["Red Dot Sight"]])
+        self.lua("SIM.player.attached[1].item.spec.weaponParts = { 'Red Dot Sight' }")
+        self.assertEqual(self.tool("player_snapshot")["inventory"]["attached"][0]["parts"], ["Red Dot Sight"])
 
     def test_fluid_contents_fill_and_known_taint(self):
         self.lua("""
@@ -517,6 +602,35 @@ class QMSim(unittest.TestCase):
         self.assertEqual(recs["f:12,22,0"]["items"][0]["n"], 2)
         # the reachable empty square next to the player is recorded as empty (picked-up floor loot is cleared)
         self.assertEqual(recs["f:13,22,0"]["items"], [])
+
+    def test_vehicle_movement_requires_a_fresh_interaction_even_on_return(self):
+        self.lua("""
+            ORIGINAL = SIM.truck:getSquare()
+            MOVED = SIM.square(100, 150, 1, nil, nil, "TownZone")
+            GLOVE = SIM.vehiclePart(SIM.truck, "GloveBox", "GloveBox", {})
+            UNOPENED = SIM.vehiclePart(SIM.truck, "SeatRearLeft", "SeatRearLeft", {})
+            SIM.show({SIM.truckBed, GLOVE, UNOPENED}, SIM.truckBed)
+        """)
+        self.poll()
+        self.lua("SIM.hide(); SIM.truck.getSquare = function() return MOVED end")
+        self.poll()
+        self.assertEqual([(r["part"], r["x"]) for r in self.obs()], [("TruckBed", 30)])
+        self.lua("SIM.show({SIM.truckBed, GLOVE, UNOPENED}, GLOVE)")
+        self.poll()
+        self.lua("SIM.hide(); SIM.truck.getSquare = function() return ORIGINAL end")
+        self.poll()
+        self.lua("SIM.show({SIM.truckBed, GLOVE, UNOPENED}, SIM.truckBed)")
+        self.poll()
+        self.lua("""
+            SIM.hide()
+            SIM.truck.getSquare = function() return MOVED end
+            SIM.show({SIM.truckBed, GLOVE, UNOPENED}, SIM.truckBed)
+        """)
+        self.poll()
+        self.assertEqual([(r["part"], r["x"], r["y"], r["z"]) for r in self.obs()],
+                         [("TruckBed", 30, 22, 0), ("GloveBox", 100, 150, 1), ("TruckBed", 30, 22, 0),
+                          ("TruckBed", 100, 150, 1)])
+        self.assertEqual(self.lua("return UNOPENED.reads"), 0)
 
     def test_carried_bags_are_not_ledger_containers(self):
         self.lua("SIM.show({SIM.backpack.inv})")

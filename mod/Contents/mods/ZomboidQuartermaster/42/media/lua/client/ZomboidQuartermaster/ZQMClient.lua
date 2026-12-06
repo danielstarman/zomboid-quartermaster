@@ -24,9 +24,10 @@ C.STABLE_EMPTY_MP = 8        -- multiplayer: an empty container must stay empty 
 C.LINGER_SP = 2              -- seconds a container stays watched after the player stops looking / moves items
 C.LINGER_MP = 8
 C.CHUNK = 3000               -- characters per sendClientCommand part
-C.state = C.state or {}      -- playerNum -> {sig, count, sent, c, key}
-C.watch = C.watch or {}      -- playerNum -> key -> {c, untilT, sig, count}
+C.state = C.state or {}      -- playerNum -> {sig, count, sent, c, key, vehiclePos}
+C.watch = C.watch or {}      -- playerNum -> key -> {c, untilT, sig, count, vehiclePos}
 C.sent = C.sent or {}        -- container key -> signature this client last reported
+C.vehiclePositions = C.vehiclePositions or {}   -- most recent position across all parts of each vehicle
 C.markers = C.markers or {}  -- {kind, obj, expires}
 C.lastPoll = C.lastPoll or 0
 C.dirty = false
@@ -49,8 +50,17 @@ local function stableNeed(view)
     return isEmptyView(view) and C.STABLE_EMPTY_MP or C.STABLE_MP
 end
 
+local function vehicleMoved(snap, pos)
+    local locations = not isClient() and Q.lastVehiclePos or C.vehiclePositions
+    return pos and locations[snap.vehicle] ~= pos
+end
+
 local function send(player, view)
-    for _, s in ipairs(view.selected) do C.sent[s.key] = s.sig end
+    for _, s in ipairs(view.selected) do
+        C.sent[s.key] = s.sig
+        local pos = Q.vehiclePositionKey(s)
+        if pos then C.vehiclePositions[s.vehicle] = pos end
+    end
     if not isClient() then
         -- single player: the server half lives in this Lua state
         if Q.recordView then Q.recordView(player, view) end
@@ -68,11 +78,13 @@ end
 -- Keep re-reading one container for a short while after the player stopped looking at it or moved items in or out
 -- of it, so a quick drop-off followed by Esc / walking away is still recorded. Callers only pass containers the
 -- player has already seen inside (fair play): the one selected in the loot panel, or one reported this session.
-function C.watchContainer(num, c, key)
+function C.watchContainer(num, c, key, vehiclePos)
     local w = C.watch[num]
     if not w then w = {}; C.watch[num] = w end
     local e = w[key]
-    if not e or e.c ~= c then e = { c = c, count = 0 }; w[key] = e end
+    if not e or e.c ~= c or e.vehiclePos ~= vehiclePos then
+        e = { c = c, count = 0, vehiclePos = vehiclePos }; w[key] = e
+    end
     e.untilT = now() + (isClient() and C.LINGER_MP or C.LINGER_SP)
 end
 
@@ -81,14 +93,17 @@ function C.pollWatch(num, player, t)
     if not w then return 0 end
     local reported, done = 0, {}
     for key, e in pairs(w) do
-        local snap = Q.snapshotContainer(e.c, player)
-        if not snap or snap.key ~= key then
+        local info = Q.containerInfo(e.c)
+        local vehiclePos = info and Q.vehiclePositionKey(info)
+        -- A linger can finish a transfer, but it must not follow a vehicle after it moves away.
+        if not info or info.key ~= key or vehiclePos ~= e.vehiclePos then
             done[#done + 1] = key
         else
+            local snap = Q.snapshotContainer(e.c, player, info)
             if snap.sig == e.sig then e.count = e.count + 1 else e.sig, e.count = snap.sig, 1 end
             local view = { open = false, flush = true, selected = { snap } }
             view.sig = key .. "#" .. snap.sig
-            if e.count >= stableNeed(view) and C.sent[key] ~= snap.sig then
+            if e.count >= stableNeed(view) and (C.sent[key] ~= snap.sig or vehicleMoved(snap, vehiclePos)) then
                 send(player, view)
                 reported = reported + 1
             end
@@ -106,16 +121,24 @@ function C.pollPlayer(num, player)
     if not st then st = { count = 0 }; C.state[num] = st end
     local c = view.open and Q.lootContainer(num) or nil
     if c ~= st.c and st.c and st.key then
-        C.watchContainer(num, st.c, st.key)        -- switched away or closed: flush any last change
+        local previous = Q.containerInfo(st.c)
+        if previous and previous.key == st.key and Q.vehiclePositionKey(previous) == st.vehiclePos then
+            C.watchContainer(num, st.c, st.key, st.vehiclePos)   -- switched away or closed: flush any last change
+        end
     end
     local snap = view.selected[1]
-    if #view.selected == 1 and snap.kind ~= "floor" then st.c, st.key = c, snap.key else st.c, st.key = nil, nil end
+    local vehiclePos = snap and Q.vehiclePositionKey(snap)
+    if #view.selected == 1 and snap.kind ~= "floor" then
+        st.c, st.key, st.vehiclePos = c, snap.key, vehiclePos
+    else
+        st.c, st.key, st.vehiclePos = nil, nil, nil
+    end
     if not view.open or #view.selected == 0 then
         st.sig, st.count = nil, 0
         return false
     end
     if view.sig == st.sig then st.count = st.count + 1 else st.sig, st.count = view.sig, 1 end
-    if st.count < stableNeed(view) or st.sent == view.sig then return false end
+    if st.count < stableNeed(view) or (st.sent == view.sig and not vehicleMoved(snap, vehiclePos)) then return false end
     st.sent = view.sig
     send(player, view)
     return true
@@ -157,7 +180,7 @@ function C.onTransfer(action, src, dst)
         if c then
             local info = Q.containerInfo(c)
             if info and (c == selected or C.seenKey(info.key)) then
-                C.watchContainer(num, c, info.key)
+                C.watchContainer(num, c, info.key, Q.vehiclePositionKey(info))
                 any = true
             end
         end

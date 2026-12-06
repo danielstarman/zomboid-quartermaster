@@ -49,39 +49,46 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
+_FULL_TYPE = re.compile(r"[\w-]+\.[\w-]+")
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_WORDS = re.compile(r"[^\W\d_]+|\d+")
+_VOLUME = re.compile(r"(?:\d+|(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3}))")
+
+
+def _words(text):
+    return _WORDS.findall(_CAMEL_BOUNDARY.sub(" ", text).casefold())
+
+
 def tokens(query):
-    return [t for t in str(query or "").lower().replace(",", " ").split() if t]
+    q = str(query or "").strip()
+    return [q.casefold()] if _FULL_TYPE.fullmatch(q) else _words(q)
 
 
-# Volume-style tokens ("i", "ii", "iv", "2") only match a whole word, so "electrical i" never matches
-# "Electrical II" and "mag 1" never matches "Mag10". Words split at non-alphanumerics and at letter/digit
-# boundaries ("Base.MagazineWelding1" -> base, magazinewelding, 1). Other tokens match anywhere.
-_WHOLE_WORD = re.compile(r"^(?:[0-9]+|i{1,3}|iv|vi{0,3}|ix|x{1,3})$")
-_WORDS = re.compile(r"[a-z]+|[0-9]+")
+def _plural(word):
+    if len(word) < 3 or _VOLUME.fullmatch(word):
+        return None
+    if word.endswith("y") and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    return word + ("es" if word.endswith(("ch", "sh", "s", "x", "z")) else "s")
 
 
 def item_matches(item, toks):
-    hay = " ".join(str(item.get(k) or "") for k in ("ft", "name", "cat", "fluid")).lower()
-    words = None
-    for t in toks:
-        if _WHOLE_WORD.match(t):
-            if words is None:
-                words = set(_WORDS.findall(hay))
-            if t not in words:
-                return False
-        elif t not in hay:
-            return False
-    return True
+    ft = str(item.get("ft") or "")
+    if len(toks) == 1 and _FULL_TYPE.fullmatch(toks[0]):
+        return ft.casefold() == toks[0]
+    cat = str(item.get("cat") or "")
+    words = set(_words(" ".join((str(item.get("name") or ""), cat, str(item.get("fluid") or "")))))
+    # A broad gun name shouldn't match ammunition solely through its internal ID (e.g. ShotgunShells).
+    if len(toks) != 1 or cat.casefold() not in ("ammo", "ammunition"):
+        words.update(_words(ft))
+    plurals = {_plural(w) for w in words}
+    return all(t in words or t in plurals or _plural(t) in words for t in toks)
 
 
 def entry_matches(entry, item):
     """Does a shopping list entry match an item group? Exact fullType when the entry looks like one, else words."""
-    q = str(entry.get("item") or "").strip()
-    if not q:
-        return False
-    if "." in q and " " not in q:
-        return str(item.get("ft") or "").lower() == q.lower()
-    return item_matches(item, tokens(q))
+    toks = tokens(entry.get("item"))
+    return bool(toks) and item_matches(item, toks)
 
 
 def item_key(it):
@@ -162,6 +169,12 @@ class Ledger(object):
                 self.containers.pop(rec["key"], None)   # floor squares only matter while something lies there
             else:
                 self.containers[rec["key"]] = rec
+                vehicle = rec.get("vehicle")
+                if vehicle is not None and all(rec.get(k) is not None for k in ("x", "y", "z")):
+                    loc = {k: rec[k] for k in ("x", "y", "z", "zone") if k in rec}
+                    for other in self.containers.values():
+                        if other is not rec and other.get("vehicle") == vehicle:
+                            other.update(loc)
         return n
 
 
@@ -348,7 +361,7 @@ class Quartermaster(object):
     def find(self, query, tag=None, near_player=True, player=None, radius=None, limit=25, include_bases=True):
         toks = tokens(query)
         if not toks:
-            raise LedgerError("query is required (words matched against item name, fullType and category)")
+            raise LedgerError("query is required (an exact fullType or whole words)")
         origin = self.player_pos(player) if near_player else None
         hits, totals = [], {}
         for r in self._scope(tag, origin, radius):
@@ -474,24 +487,20 @@ class Quartermaster(object):
     # --- shopping list -----------------------------------------------------------
     def shopping_view(self, carried=None):
         st = self.state()
-        base = self.base_index()
-        recs = self.containers()
+        recs = [(r, bool(self.tags_for(r, STOCK_KINDS))) for r in self.containers()]
         origin = self.player_pos()
         out = []
         for e in st.shopping:
             have_base, have_carried, elsewhere = 0, 0, []
-            for b in base.values():
-                if entry_matches(e, b):
-                    have_base += b["n"]
             if carried:
                 for g in carried:
                     if entry_matches(e, g):
                         have_carried += int(g.get("n") or 0)
-            for r in recs:
-                if self.tags_for(r, STOCK_KINDS):
-                    continue
+            for r, at_base in recs:
                 n = sum(int(it.get("n") or 0) for it in r.get("items") or [] if entry_matches(e, it))
-                if n:
+                if at_base:
+                    have_base += n
+                elif n:
                     w = self.where(r, origin)
                     w["n"] = n
                     elsewhere.append(w)
@@ -671,7 +680,7 @@ class Quartermaster(object):
 
 def _item_out(it):
     keep = ("ft", "name", "cat", "n", "cond", "broken", "uses", "usesMax", "rotten", "stale", "frozen", "ammo",
-            "skill", "levels", "pages", "teaches", "bag", "fluid", "fluidAmt", "fluidCap", "tainted")
+            "skill", "levels", "pages", "teaches", "bag", "fluid", "fluidAmt", "fluidCap", "tainted", "parts")
     return {k: it[k] for k in keep if it.get(k) not in (None, "")}
 
 

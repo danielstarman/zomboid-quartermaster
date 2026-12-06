@@ -151,6 +151,17 @@ function Q.itemKey(ft, name)
     return tostring(ft) .. "|" .. tostring(name or ft)
 end
 
+function Q.weaponParts(item)
+    if not item or not instanceof(item, "HandWeapon") then return nil end
+    local out = {}
+    each(item:getAllWeaponParts(), function(part)
+        if part then out[#out + 1] = part:getDisplayName() end
+    end)
+    if #out == 0 then return nil end
+    table.sort(out)
+    return ZQMJson.array(out)
+end
+
 -- B42 fluid containers (bottles, gas cans, buckets ...), as the item's fluid panel shows them. nil for other items.
 --   label: the fluid's name, "A + B" for a mixture (largest share first, only fluids the player can perceive), or
 --          "empty"; amt/cap: liters, nil when the container hides its amount; tainted: only once the player knows.
@@ -202,12 +213,11 @@ local function literatureInfo(item, player, g)
     local itemRead
     local skill = item:getSkillTrained()
     local pages = item:getNumberOfPages() or 0
-    if skill and skill ~= "" and pages > 0 then
+    local skillBook = skill and skill ~= "" and pages > 0
+    if skillBook then
         g.skill = skill
         g.levels = { item:getLvlSkillTrained(), item:getMaxLevelTrained() }
-        local read = player:getAlreadyReadPages(ft) or 0
-        g.pagesRead, g.pages = read, pages
-        itemRead = read >= pages or player:getAlreadyReadBook():contains(ft) == true
+        g.pagesRead, g.pages = player:getAlreadyReadPages(ft) or 0, pages
     end
     local md = item:hasModData() and item:getModData() or nil
     local list = item:getLearnedRecipes()
@@ -228,20 +238,22 @@ local function literatureInfo(item, player, g)
         end
         if list then each(list, add) end
         if learned then add(learned) end
-        if itemRead == nil then itemRead = allKnown or player:getAlreadyReadBook():contains(ft) == true end
-    end
-    if itemRead == nil and md then
+        -- Read history is keyed by fullType, which different randomized copies share.
+        itemRead = allKnown
+    elseif skillBook then
+        itemRead = g.pagesRead >= pages or player:getAlreadyReadBook():contains(ft) == true
+    elseif md then
         if md.literatureTitle then itemRead = player:isLiteratureRead(tostring(md.literatureTitle)) == true
         elseif type(md.printMedia) == "table" and md.printMedia.title then
             itemRead = player:isPrintMediaRead(tostring(md.printMedia.title)) == true
         end
     end
-    if itemRead == nil and not g.teaches and not g.skill then
-        itemRead = player:isLiteratureRead(ft) == true
-    end
-    if itemRead ~= nil then
-        if g.read == nil then g.read = itemRead else g.read = g.read and itemRead end
-    end
+    if itemRead == nil then itemRead = player:isLiteratureRead(ft) == true end
+    if g.read == nil then g.read = itemRead else g.read = g.read and itemRead end
+end
+
+local function partsKey(parts)
+    return parts and ZQMJson.encode(parts) or ""
 end
 
 local function addItem(groups, order, item, player)
@@ -249,14 +261,16 @@ local function addItem(groups, order, item, player)
     local ft = try(function() return item:getFullType() end) or "?"
     local name = try(function() return item:getDisplayName() end) or ft
     local fl = Q.fluidInfo(item, player)
+    local parts = Q.weaponParts(item)
     -- Group by name like the vanilla inventory pane: recorded media and titled books share one fullType
-    -- (Base.VHS_Retail ...). Fluid containers group by contents too: an empty gas can never merges with a full one.
+    -- (Base.VHS_Retail ...). Different fluid contents or weapon attachments also stay apart.
     local key = Q.itemKey(ft, name) .. (fl and ("|" .. fl.label .. (fl.tainted and "|tainted" or "")) or "")
+    if parts then key = key .. "|" .. partsKey(parts) end
     local g = groups[key]
     if not g then
         g = { ft = ft, name = name,
               cat = try(function() return item:getDisplayCategory() end) or try(function() return item:getCategory() end),
-              n = 0, w = 0 }
+              n = 0, w = 0, parts = parts }
         groups[key] = g
         order[#order + 1] = key
         if try(function() return item:IsInventoryContainer() end) then g.bag = true end
@@ -323,12 +337,13 @@ local function finishGroups(groups, order)
         if a.n ~= b.n then return a.n > b.n end
         if a.ft ~= b.ft then return a.ft < b.ft end
         if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end
-        return tostring(a.fluid or "") < tostring(b.fluid or "")
+        if a.fluid ~= b.fluid then return (a.fluid or "") < (b.fluid or "") end
+        return partsKey(a.parts) < partsKey(b.parts)
     end)
-    return out
+    return ZQMJson.array(out)
 end
 
--- Summarize a Java list of InventoryItems grouped by fullType. `player` (optional) adds read/recipe status.
+-- Summarize a Java list of InventoryItems. `player` (optional) adds read/recipe status.
 function Q.summarizeItems(list, player)
     local groups, order = {}, {}
     each(list, function(item) addItem(groups, order, item, player) end)
@@ -341,6 +356,7 @@ function Q.signature(groups)
         parts[#parts + 1] = Q.itemKey(g.ft, g.name) .. "=" .. g.n .. ":" .. tostring(g.cond or "") .. ":" .. tostring(g.uses or "")
             .. ":" .. tostring(g.rotten or "") .. ":" .. tostring(g.stale or "")
             .. ":" .. tostring(g.fluid or "") .. ":" .. tostring(g.fluidAmt or "") .. ":" .. tostring(g.tainted or "")
+            .. ":" .. partsKey(g.parts)
     end
     table.sort(parts)
     return table.concat(parts, "|")
@@ -366,12 +382,18 @@ function Q.carriedTotals(player)
 end
 
 ---------------------------------------------------------------- container snapshots
+function Q.vehiclePositionKey(info)
+    if type(info.vehicle) ~= "string" then return nil end
+    return string.format("|v:%s:%s:%s:%s:%s", info.vehicle,
+        tostring(info.x), tostring(info.y), tostring(info.z), tostring(info.zone or ""))
+end
+
 -- One snapshot of a (non-floor) container the player is looking at. nil when not recordable.
-function Q.snapshotContainer(c, player)
-    local info = Q.containerInfo(c)
+function Q.snapshotContainer(c, player, info)
+    info = info or Q.containerInfo(c)
     if not info then return nil end
     info.items = Q.summarizeItems(try(function() return c:getItems() end), player)
-    info.sig = Q.signature(info.items)
+    info.sig = Q.signature(info.items) .. (Q.vehiclePositionKey(info) or "")
     return info
 end
 

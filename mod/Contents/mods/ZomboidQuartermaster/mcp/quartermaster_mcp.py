@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -395,6 +396,7 @@ def serve_stdio(server):
             send(resp)
 
     log("stdio server ready (%s)" % server.bridge.transport.describe())
+    workers = []
     while True:
         line = stdin.readline()
         if not line:
@@ -408,9 +410,15 @@ def serve_stdio(server):
             send(QuartermasterMCP._error(None, PARSE_ERROR, "parse error: %s" % e))
             continue
         if isinstance(msg, dict) and msg.get("method") == "tools/call":
-            threading.Thread(target=work, args=(msg,), daemon=True).start()
+            t = threading.Thread(target=work, args=(msg,), daemon=True)
+            t.start()
+            workers = [w for w in workers if w.is_alive()] + [t]
         else:
             work(msg)
+    # stdin closed: answer the calls still in flight before exiting
+    deadline = time.time() + server.bridge.timeout_s + 5
+    for t in workers:
+        t.join(max(0.0, deadline - time.time()))
 
 
 def load_env_file(path):

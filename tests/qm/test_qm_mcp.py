@@ -446,6 +446,15 @@ class TestEndToEnd(Base):
         leftovers = [n for n in os.listdir(self.dir) if n.startswith(("zqm_req_", "zqm_res_"))]
         self.assertEqual(leftovers, [])
 
+    def test_piped_calls_are_answered_before_exit(self):
+        seed_world(self.dir, live=False)
+        lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call",
+                             "params": {"name": "qm_find", "arguments": {"query": "nails"}}}) for i in range(1, 6)]
+        r = subprocess.run([sys.executable, SERVER, "--lua-dir", self.dir], input="\n".join(lines) + "\n",
+                           capture_output=True, text=True, timeout=60)
+        ids = sorted(json.loads(l)["id"] for l in r.stdout.splitlines() if l.strip())
+        self.assertEqual(ids, [1, 2, 3, 4, 5])
+
     def test_bridge_raises_when_game_is_not_running(self):
         b = GameBridge(LocalTransport(self.dir), timeout_s=1)
         with self.assertRaises(GameError):

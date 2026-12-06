@@ -61,7 +61,7 @@ _WORDS = re.compile(r"[a-z]+|[0-9]+")
 
 
 def item_matches(item, toks):
-    hay = " ".join(str(item.get(k) or "") for k in ("ft", "name", "cat")).lower()
+    hay = " ".join(str(item.get(k) or "") for k in ("ft", "name", "cat", "fluid")).lower()
     words = None
     for t in toks:
         if _WHOLE_WORD.match(t):
@@ -380,17 +380,25 @@ class Quartermaster(object):
                     continue
                 if category and str(category).lower() not in str(it.get("cat") or "").lower():
                     continue
-                a = agg.get(it.get("ft"))
+                key = (it.get("ft"), it.get("fluid"))           # full and empty gas cans stay apart
+                a = agg.get(key)
                 if a is None:
-                    a = agg[it.get("ft")] = {"ft": it.get("ft"), "name": it.get("name"), "cat": it.get("cat"),
-                                             "n": 0, "containers": 0}
+                    a = agg[key] = {"ft": it.get("ft"), "name": it.get("name"), "cat": it.get("cat"),
+                                    "n": 0, "containers": 0}
+                    if it.get("fluid"):
+                        a["fluid"] = it["fluid"]
                 a["n"] += int(it.get("n") or 0)
                 a["containers"] += 1
                 if it.get("uses") is not None:
                     a["uses"] = a.get("uses", 0) + it["uses"]
+                for k in ("fluidAmt", "fluidCap"):
+                    if it.get(k) is not None:
+                        a[k] = round(a.get(k, 0) + float(it[k]), 2)
+                if it.get("tainted"):
+                    a["tainted"] = a.get("tainted", 0) + int(it["tainted"])
                 if it.get("rotten"):
                     a["rotten"] = a.get("rotten", 0) + it["rotten"]
-        rows = sorted(agg.values(), key=lambda a: (-a["n"], a["ft"] or ""))
+        rows = sorted(agg.values(), key=lambda a: (-a["n"], a["ft"] or "", a.get("fluid") or ""))
         limit = max(1, int(limit or 200))
         return {"scope": tag or "bases", "saveId": self.save_id(), "containers": len(recs), "distinctItems": len(rows),
                 "totalItems": sum(a["n"] for a in rows), "items": rows[:limit], "truncated": len(rows) > limit}
@@ -636,6 +644,10 @@ class Quartermaster(object):
                     hints.append("%d broken" % it["broken"])
                 if it.get("rotten"):
                     hints.append("%d rotten" % it["rotten"])
+                if it.get("fluid") == "empty":
+                    hints.append("empty")
+                if it.get("tainted"):
+                    hints.append("tainted: boil before drinking")
                 if it.get("cond") is not None and it["cond"] < 25:
                     hints.append("poor condition")
                 if it["atBases"]:
@@ -650,7 +662,7 @@ class Quartermaster(object):
 
 def _item_out(it):
     keep = ("ft", "name", "cat", "n", "cond", "broken", "uses", "usesMax", "rotten", "stale", "frozen", "ammo",
-            "skill", "levels", "pages", "teaches", "bag")
+            "skill", "levels", "pages", "teaches", "bag", "fluid", "fluidAmt", "fluidCap", "tainted")
     return {k: it[k] for k in keep if it.get(k) not in (None, "")}
 
 

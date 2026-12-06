@@ -60,9 +60,14 @@ local function sortedStrings(coll, mode)
     return out
 end
 
-local function itemBrief(item)
+local function itemBrief(item, p)
     if not item then return nil end
     local out = { ft = try(function() return item:getFullType() end), name = try(function() return item:getDisplayName() end) }
+    local fl = Q.fluidInfo(item, p)
+    if fl then
+        out.fluid, out.tainted = fl.label, fl.tainted
+        if fl.amt then out.fluidAmt, out.fluidCap = round(fl.amt, 2), round(fl.cap, 2) end
+    end
     local cmax = try(function() return item:getConditionMax() end) or 0
     if cmax > 0 then out.cond = round(100 * (try(function() return item:getCondition() end) or 0) / cmax, 0) end
     if try(function() return item:IsDrainable() end) then
@@ -182,7 +187,7 @@ local function inventoryOf(p)
     pcall(function()
         each(p:getWornItems():getItems(), function(w)
             local item = w:getItem()
-            local e = not Q.isHidden(item) and itemBrief(item) or nil
+            local e = not Q.isHidden(item) and itemBrief(item, p) or nil
             if e then
                 e.location = tostring(w:getLocation())     -- ItemBodyLocation (no getId)
                 worn[#worn + 1] = e
@@ -193,7 +198,7 @@ local function inventoryOf(p)
     pcall(function()
         each(p:getAttachedItems(), function(a)
             local item = a:getItem()
-            local e = not Q.isHidden(item) and itemBrief(item) or nil
+            local e = not Q.isHidden(item) and itemBrief(item, p) or nil
             if e then
                 e.location = tostring(a:getLocation())
                 attached[#attached + 1] = e
@@ -206,8 +211,8 @@ local function inventoryOf(p)
         maxWeight = p:getMaxWeight(),
         items = Q.summarizeItems(inv:getItems(), p),
         bags = J.array(bags),
-        equipped = { primary = itemBrief(try(function() return p:getPrimaryHandItem() end)),
-                     secondary = itemBrief(try(function() return p:getSecondaryHandItem() end)) },
+        equipped = { primary = itemBrief(try(function() return p:getPrimaryHandItem() end), p),
+                     secondary = itemBrief(try(function() return p:getSecondaryHandItem() end), p) },
         worn = J.array(worn), attached = J.array(attached),
     }
 end

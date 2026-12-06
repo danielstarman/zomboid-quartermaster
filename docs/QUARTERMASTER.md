@@ -42,6 +42,11 @@ install both side by side.
 | `qm_clear_callouts` | yes | Remove the markers. |
 | `qm_saves` | no | Saves the mod has seen. `use=<id>` browses another save offline; `use="auto"` follows the game again. |
 
+Fluid containers (bottles, gas cans, buckets) carry `fluid` (the fluid's name, `"A + B"` for a mixture with the
+largest share first, or `"empty"`), `fluidAmt` / `fluidCap` in liters (summed per group, left out when the container
+hides its amount) and `tainted` (a count, only once the player knows). Item groups split by fluid, so a full gas can
+never merges with an empty one. Fluid names are searchable (`qm_find whiskey`).
+
 ## Install
 
 From a checkout of this repository (Python 3.8 or newer, no packages needed):

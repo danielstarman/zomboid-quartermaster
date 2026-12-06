@@ -237,6 +237,41 @@ function SIM.item(spec)
     it.getMaxLevelTrained = function() return spec.maxLvl or 2 end
     it.getLearnedRecipes = function() if spec.recipes then return SIM.jlist(spec.recipes) end end
     it.isHidden = function() return spec.hidden == true end
+    -- B42 FluidContainer component (nil for items without one).
+    -- spec.fluid = { amt, cap, fluids = { {name, pct, secret} }, hiddenAmount, tainted, taintKnown }
+    it.getFluidContainer = function()
+        local s = spec.fluid
+        if not s then return nil end
+        local fluids = {}
+        for i, f in ipairs(s.fluids or {}) do
+            fluids[i] = { f = { __class = "Fluid", secret = f.secret, getTranslatedName = function() return f.name end },
+                          pct = f.pct or 1 }
+        end
+        table.sort(fluids, function(a, b) return a.pct > b.pct end)
+        local fc = { __class = "FluidContainer" }
+        fc.isHiddenAmount = function() return s.hiddenAmount == true end
+        fc.getAmount = function() return s.amt or 0 end
+        fc.getCapacity = function() return s.cap or 1 end
+        fc.isEmpty = function() return #fluids == 0 end
+        fc.isMixture = function() return #fluids > 1 end
+        fc.getPrimaryFluid = function() return fluids[1] and fluids[1].f end
+        fc.isTainted = function() return s.tainted == true end
+        fc.isTaintedStatusKnown = function() return s.taintKnown == true end
+        fc.isPerceivedFluidToPlayer = function(_, f, p)
+            if not p then error("isPerceivedFluidToPlayer needs a character") end
+            return not f.secret
+        end
+        fc.createFluidSample = function()
+            SIM.fluidSamples = (SIM.fluidSamples or 0) + 1
+            local o = { __class = "FluidSample" }
+            o.size = function() return #fluids end
+            o.getFluid = function(_, i) return fluids[i + 1].f end
+            o.getPercentage = function(_, i) return fluids[i + 1].pct end
+            o.release = function() SIM.fluidSamples = SIM.fluidSamples - 1 end
+            return o
+        end
+        return fc
+    end
     it.hasModData = function() return spec.modData ~= nil end
     it.getModData = function() spec.modData = spec.modData or {}; return spec.modData end
     it.IsInventoryContainer = function() return it.inv ~= nil end

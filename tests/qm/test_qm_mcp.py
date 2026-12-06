@@ -340,6 +340,28 @@ class TestShoppingAndTags(Base):
         self.assertTrue(entry_matches({"item": "welding 1"}, weld1))
         self.assertFalse(entry_matches({"item": "welding 1"}, weld10))
 
+    def test_fluid_containers_stock_find_and_hints(self):
+        seed_world(self.dir)
+        append_obs(self.dir, obs_line("w:102,100,0:counter:1:0", [
+            item("Base.PetrolCan", "Gas Can", 2, fluid="Petrol", fluidAmt=14, fluidCap=20),
+            item("Base.PetrolCan", "Gas Can", 1, fluid="empty", fluidAmt=0, fluidCap=10),
+            item("Base.WaterBottle", "Water Bottle", 1, fluid="Water + Whiskey", fluidAmt=0.6, fluidCap=0.8),
+            item("Base.WaterBottle", "Water Bottle", 1, fluid="Water", fluidAmt=0.8, fluidCap=0.8, tainted=1)],
+            x=102, y=100))
+        qm = Quartermaster(self.dir)
+        qm.tag_set("Home", kind="base", radius=10)
+        rows = {(r["ft"], r.get("fluid")): r for r in qm.stock(query="gas can")["items"]}
+        self.assertEqual((rows[("Base.PetrolCan", "Petrol")]["n"], rows[("Base.PetrolCan", "Petrol")]["fluidAmt"]), (2, 14))
+        self.assertEqual(rows[("Base.PetrolCan", "empty")]["fluidCap"], 10)
+        hit = qm.find("whiskey")["results"]
+        self.assertEqual([(r["ft"], r["fluid"], r["fluidAmt"]) for r in hit], [("Base.WaterBottle", "Water + Whiskey", 0.6)])
+        loot = qm.annotate_loot({"containers": [{"items": [
+            item("Base.PetrolCan", "Gas Can", 1, fluid="empty", fluidAmt=0, fluidCap=10),
+            item("Base.WaterBottle", "Water Bottle", 1, fluid="Water", tainted=1)]}]})
+        can, bottle = loot["containers"][0]["items"]
+        self.assertIn("empty", can["hints"])
+        self.assertIn("tainted: boil before drinking", bottle["hints"])
+
     def test_tags(self):
         seed_world(self.dir, live=False)
         qm = Quartermaster(self.dir)

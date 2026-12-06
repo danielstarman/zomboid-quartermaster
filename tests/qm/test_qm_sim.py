@@ -272,6 +272,50 @@ class QMSim(unittest.TestCase):
         self.assertEqual(items["Base.SmithingMag2"]["unknownRecipes"], [])
         self.assertTrue(items["Base.MeleeWeaponSchematic"]["read"])
 
+    def test_fluid_contents_fill_and_known_taint(self):
+        self.lua("""
+            local inv = SIM.player.inv
+            local function gas(amt) return SIM.item{ ft = "Base.PetrolCan", name = "Gas Can",
+                fluid = amt and { amt = amt, cap = 10, fluids = { { name = "Petrol" } } } or { amt = 0, cap = 10 } } end
+            SIM.put(inv, gas(10)); SIM.put(inv, gas(4)); SIM.put(inv, gas(nil))
+            SIM.put(inv, SIM.item{ ft = "Base.WaterBottle", name = "Water Bottle", fluid = { amt = 0.6, cap = 0.8,
+                fluids = { { name = "Whiskey", pct = 0.4 }, { name = "Water", pct = 0.58 }, { name = "Poison", pct = 0.02, secret = true } } } })
+            SIM.put(inv, SIM.item{ ft = "Base.WaterBottle", name = "Water Bottle", fluid = { amt = 0.8, cap = 0.8,
+                fluids = { { name = "Water" } }, tainted = true, taintKnown = true } })
+            SIM.put(inv, SIM.item{ ft = "Base.WaterBottle", name = "Water Bottle", fluid = { amt = 0.5, cap = 0.8,
+                fluids = { { name = "Water" } }, tainted = true } })
+            SIM.player.primary = SIM.item{ ft = "Base.Disinfectant", name = "Bottle", fluid = { cap = 0.3,
+                hiddenAmount = true, fluids = { { name = "Disinfectant" } } } }
+        """)
+        inv = self.tool("player_snapshot")["inventory"]
+        rows = {(g["ft"], g.get("fluid"), g.get("tainted")): g for g in inv["items"]}
+        petrol = rows[("Base.PetrolCan", "Petrol", None)]
+        self.assertEqual((petrol["n"], petrol["fluidAmt"], petrol["fluidCap"]), (2, 14, 20))
+        self.assertEqual(rows[("Base.PetrolCan", "empty", None)]["fluidAmt"], 0)
+        mix = rows[("Base.WaterBottle", "Water + Whiskey", None)]    # largest share first; the secret fluid is hidden
+        self.assertEqual((mix["fluidAmt"], mix["fluidCap"]), (0.6, 0.8))
+        self.assertEqual(rows[("Base.WaterBottle", "Water", 1)]["fluidAmt"], 0.8)        # taint known
+        self.assertEqual(rows[("Base.WaterBottle", "Water", None)]["fluidAmt"], 0.5)     # taint not known yet
+        primary = inv["equipped"]["primary"]
+        self.assertEqual(primary["fluid"], "Disinfectant")
+        self.assertNotIn("fluidAmt", primary)                                           # container hides it
+        self.assertEqual(self.lua("return SIM.fluidSamples"), 0)                        # samples released
+
+    def test_loot_record_changes_when_fluid_level_changes(self):
+        self.lua("""
+            SIM.can = { amt = 10, cap = 10, fluids = { { name = "Petrol" } } }
+            SIM.put(SIM.counter, SIM.item{ ft = "Base.PetrolCan", name = "Gas Can", fluid = SIM.can })
+            SIM.show({SIM.counter})
+        """)
+        self.poll(2)
+        self.assertEqual(len(self.obs()), 1)
+        self.lua("SIM.can.amt = 3")
+        self.poll(2)
+        recs = self.obs()
+        self.assertEqual(len(recs), 2)
+        can = [g for g in recs[1]["items"] if g["ft"] == "Base.PetrolCan"][0]
+        self.assertEqual((can["fluid"], can["fluidAmt"]), ("Petrol", 3))
+
     # --- loot panel observation -------------------------------------------------------
     def test_loot_panel_recorded_after_debounce_once(self):
         self.lua("SIM.show({SIM.counter, SIM.wardrobe})")

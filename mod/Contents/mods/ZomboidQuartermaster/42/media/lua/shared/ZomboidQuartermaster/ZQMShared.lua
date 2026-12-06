@@ -146,6 +146,46 @@ function Q.isHidden(item)
     return item ~= nil and item:isHidden() == true
 end
 
+-- B42 fluid containers (bottles, gas cans, buckets ...), as the item's fluid panel shows them. nil for other items.
+--   label: the fluid's name, "A + B" for a mixture (largest share first, only fluids the player can perceive), or
+--          "empty"; amt/cap: liters, nil when the container hides its amount; tainted: only once the player knows.
+function Q.fluidInfo(item, player)
+    local fc = item:getFluidContainer()
+    if not fc then return nil end
+    local out = {}
+    if not fc:isHiddenAmount() then out.amt, out.cap = fc:getAmount() or 0, fc:getCapacity() or 0 end
+    if fc:isEmpty() then
+        out.label = "empty"
+        return out
+    end
+    if player and fc:isMixture() then
+        local sample = fc:createFluidSample()
+        if sample then
+            local parts = {}
+            for i = 0, sample:size() - 1 do
+                local f = sample:getFluid(i)
+                if f and fc:isPerceivedFluidToPlayer(f, player) then
+                    parts[#parts + 1] = { name = tostring(f:getTranslatedName()), pct = sample:getPercentage(i) or 0 }
+                end
+            end
+            sample:release()
+            table.sort(parts, function(a, b)
+                if a.pct ~= b.pct then return a.pct > b.pct end
+                return a.name < b.name
+            end)
+            local names = {}
+            for i, p in ipairs(parts) do names[i] = p.name end
+            if #names > 0 then out.label = table.concat(names, " + ") end
+        end
+    end
+    if not out.label then
+        local f = fc:getPrimaryFluid()
+        out.label = f and tostring(f:getTranslatedName()) or "?"
+    end
+    if fc:isTaintedStatusKnown() and fc:isTainted() then out.tainted = true end
+    return out
+end
+
 -- Literature / recipe status relative to a player (nil fields when not applicable), merged per item: every
 -- schematic of one type teaches its own random recipe (modData.learnedRecipe).
 -- Known = player:getKnownRecipes():contains(r), as ISInventoryPane:isLiteratureRead does; B42's
@@ -202,14 +242,28 @@ end
 local function addItem(groups, order, item, player)
     if Q.isHidden(item) then return end
     local ft = try(function() return item:getFullType() end) or "?"
-    local g = groups[ft]
+    local fl = Q.fluidInfo(item, player)
+    -- fluid containers group by contents too: an empty gas can never merges with a full one
+    local key = fl and (ft .. "|" .. fl.label .. (fl.tainted and "|tainted" or "")) or ft
+    local g = groups[key]
     if not g then
         g = { ft = ft, name = try(function() return item:getDisplayName() end) or ft,
               cat = try(function() return item:getDisplayCategory() end) or try(function() return item:getCategory() end),
               n = 0, w = 0 }
-        groups[ft] = g
-        order[#order + 1] = ft
+        groups[key] = g
+        order[#order + 1] = key
         if try(function() return item:IsInventoryContainer() end) then g.bag = true end
+        if fl then
+            g.fluid = fl.label
+            if fl.tainted then g.tainted = 0 end
+        end
+    end
+    if fl then
+        if fl.amt then
+            g.fluidAmt = (g.fluidAmt or 0) + fl.amt
+            g.fluidCap = (g.fluidCap or 0) + fl.cap
+        end
+        if fl.tainted then g.tainted = g.tainted + 1 end
     end
     literatureInfo(item, player, g)
     g.n = g.n + 1
@@ -245,9 +299,10 @@ end
 
 local function finishGroups(groups, order)
     local out = {}
-    for _, ft in ipairs(order) do
-        local g = groups[ft]
+    for _, key in ipairs(order) do
+        local g = groups[key]
         g.w = round(g.w, 2)
+        if g.fluidAmt then g.fluidAmt, g.fluidCap = round(g.fluidAmt, 2), round(g.fluidCap, 2) end
         g._recipes = nil
         if g.unknownRecipes then g.unknownRecipes = ZQMJson.array(g.unknownRecipes) end
         if g.condSum then
@@ -258,7 +313,8 @@ local function finishGroups(groups, order)
     end
     table.sort(out, function(a, b)
         if a.n ~= b.n then return a.n > b.n end
-        return a.ft < b.ft
+        if a.ft ~= b.ft then return a.ft < b.ft end
+        return tostring(a.fluid or "") < tostring(b.fluid or "")
     end)
     return out
 end
@@ -275,6 +331,7 @@ function Q.signature(groups)
     for _, g in ipairs(groups) do
         parts[#parts + 1] = g.ft .. "=" .. g.n .. ":" .. tostring(g.cond or "") .. ":" .. tostring(g.uses or "")
             .. ":" .. tostring(g.rotten or "") .. ":" .. tostring(g.stale or "")
+            .. ":" .. tostring(g.fluid or "") .. ":" .. tostring(g.fluidAmt or "") .. ":" .. tostring(g.tainted or "")
     end
     table.sort(parts)
     return table.concat(parts, "|")

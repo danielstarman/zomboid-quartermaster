@@ -674,6 +674,49 @@ class QMSim(unittest.TestCase):
         self.assertEqual([(r["part"], r["x"]) for r in self.obs()],
                          [("TruckBed", 30), ("GloveBox", 100), ("TruckBed", 30)])
 
+    def test_mp_picking_up_last_vehicle_bag_prunes_it_from_the_ledger(self):
+        from zqm_ledger import Ledger
+        bag_key, bed_key = self.lua("""
+            isClient = function() return true end
+            local bed = SIM.truckBed
+            local bag = SIM.item{ ft = "Base.Bag_DuffelBag", bag = "Bag_DuffelBag",
+                items = { SIM.item{ ft = "Base.Bandage", name = "Bandage" } } }
+            SIM.put(bed, bag)
+            function MP_OBSERVE(container)
+                SIM.show({container})
+                for _ = 1, ZQMClient.STABLE_EMPTY_MP do ZQMClient.pollPlayer(0, SIM.player) end
+                assert(#SIM.sent > 0)
+                for _, command in ipairs(SIM.sent) do
+                    SIM.fire("OnClientCommand", command.module, command.cmd, SIM.player, command.args)
+                end
+                SIM.sent = {}
+            end
+            function MP_PICKUP_LAST_BAG()
+                SIM.put(SIM.player.inv, SIM.take(bed, bag))
+                MP_OBSERVE(bed)
+            end
+            MP_OBSERVE(bed)
+            MP_OBSERVE(bag.inv)
+            return "i:" .. tostring(bag:getID()), "v:s12:TruckBed"
+        """)
+        sid = self.lua("return ZQM.saveId()")
+        log_name = "zqm_obs_%s.log" % sid
+        with tempfile.TemporaryDirectory() as d:
+            ledger = Ledger(d, sid)
+            before = self.fs(log_name)
+            with open(ledger.path, "w", encoding="utf-8") as f:
+                f.write(before)
+            ledger.refresh()
+            self.assertEqual(ledger.containers[bag_key]["inside"], bed_key)
+            self.assertEqual(ledger.containers[bed_key]["bagKeys"], [bag_key])
+
+            self.lua("MP_PICKUP_LAST_BAG()")
+            with open(ledger.path, "a", encoding="utf-8") as f:
+                f.write(self.fs(log_name)[len(before):])
+            self.assertEqual(ledger.refresh(), 1)
+            self.assertEqual(ledger.containers[bed_key]["bagKeys"], [])
+            self.assertNotIn(bag_key, ledger.containers)
+
     def test_identical_bag_swap_and_unchanged_bag_reopen_are_observed(self):
         from zqm_ledger import Ledger
         self.lua("""

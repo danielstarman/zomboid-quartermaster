@@ -169,7 +169,7 @@ local function decodeObject(s, i)
 end
 
 local function decodeArray(s, i)
-    local arr, n = {}, 0
+    local arr, n = J.array(), 0
     i = skip(s, i + 1)
     if s:sub(i, i) == "]" then return arr, i + 1 end
     while true do

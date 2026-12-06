@@ -135,8 +135,9 @@ flowchart LR
   - `f:x,y,z`: the floor.
 
   Bags the player carries are part of the inventory, not the ledger. A container observation lists its direct
-  `bagKeys` without reading those bags. When a previously observed bag is no longer present, the ledger removes
-  it and any nested bags from the old location. Older logs compare bag types when IDs are unavailable. Observing
+  `bagKeys` without reading those bags (`[]` when no bags remain, including in multiplayer). When a previously
+  observed bag is no longer present, the ledger removes it and any nested bags from the old location. Older logs
+  compare bag types when IDs are unavailable. Observing
   a moved bag updates the location of any still-known nested bags without re-reading them.
 - **Item groups.** Items are grouped by fullType and display name, as the vanilla inventory list does, so VHS tapes,
   CDs and titled books that share one fullType (`Base.VHS_Retail`) stay apart. Empty inventories and containers

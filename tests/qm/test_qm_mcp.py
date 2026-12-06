@@ -334,6 +334,54 @@ class TestLedger(Base):
         self.assertEqual(led.containers[bed]["x"], 200)
         self.assertEqual(Quartermaster(self.dir).ledger().containers, led.containers)
 
+    def test_exact_bag_keys_prune_an_observed_bag_even_if_an_identical_bag_remains(self):
+        seed_world(self.dir)
+        bed, observed, unopened = "v:s12:TruckBed", "i:61", "i:62"
+        bags = [item("Base.Bag_DuffelBag", "Duffel Bag", 2)]
+        append_obs(self.dir,
+                   obs_line(bed, bags, kind="vehicle", vehicle="s12", bagKeys=[observed, unopened]),
+                   obs_line(observed, [item("Base.Bandage", "Bandage", 3)], kind="bag", vehicle="s12",
+                            inside=bed, bag="Base.Bag_DuffelBag"))
+        qm = Quartermaster(self.dir)
+        self.assertIn(observed, qm.ledger().containers)
+        self.assertNotIn(unopened, qm.ledger().containers)
+        append_obs(self.dir,
+                   obs_line(bed, [item("Base.Bag_DuffelBag", "Duffel Bag", 1)], kind="vehicle",
+                            vehicle="s12", bagKeys=[unopened]),
+                   obs_line("v:s12:GloveBox", [], kind="vehicle", vehicle="s12", x=200, y=200, bagKeys=[]))
+        led = qm.ledger()
+        self.assertTrue({observed, unopened}.isdisjoint(led.containers))
+        self.assertEqual(qm.find("bandage")["matches"], 0)
+
+    def test_bag_reparenting_relocates_all_known_descendants(self):
+        seed_world(self.dir)
+        bed, bag, pouch, nested = "v:s12:TruckBed", "i:61", "i:62", "i:63"
+        location = {"x": 130, "y": 100, "z": 1, "vehicle": "s12", "part": "TruckBed",
+                    "room": "garage", "building": "b1", "zone": "ParkingStall"}
+        append_obs(self.dir,
+                   obs_line(bag, [item("Base.Bag_Pouch", "Pouch", 1)], kind="bag", inside=bed,
+                            bag="Base.Bag_DuffelBag", bagKeys=[pouch], **location),
+                   obs_line(pouch, [item("Base.SmallCase", "Small Case", 1)], kind="bag", inside=bag,
+                            bag="Base.Bag_Pouch", bagKeys=[nested], **location),
+                   obs_line(nested, [item("Base.Bandage", "Bandage", 3)], kind="bag", inside=pouch,
+                            bag="Base.SmallCase", bagKeys=[], t=1, **location))
+        qm = Quartermaster(self.dir)
+        self.assertEqual(qm.ledger().containers[nested]["part"], "TruckBed")
+        append_obs(self.dir,
+                   obs_line(bag, [item("Base.Bag_Pouch", "Pouch", 1)], kind="bag", bag="Base.Bag_DuffelBag",
+                            x=110, y=105, bagKeys=[pouch]),
+                   obs_line(bed, [], kind="vehicle", x=200, y=200, vehicle="s12", bagKeys=[]))
+        led = qm.ledger()
+        for key in (bag, pouch, nested):
+            rec = led.containers[key]
+            self.assertEqual((rec["x"], rec["y"], rec["z"]), (110, 105, 0))
+            self.assertTrue({"vehicle", "part", "room", "building", "zone"}.isdisjoint(rec))
+        self.assertEqual(led.containers[pouch]["inside"], bag)
+        self.assertEqual(led.containers[nested]["inside"], pouch)
+        self.assertEqual(led.containers[nested]["t"], 1)
+        self.assertEqual(qm.find("bandage")["results"][0]["where"]["x"], 110)
+        self.assertEqual(Quartermaster(self.dir).ledger().containers, led.containers)
+
     def test_find_and_stock_count_distinct_containers_per_item(self):
         seed_world(self.dir)
         shotgun = ("Base.Shotgun", "JS-2000 Shotgun")

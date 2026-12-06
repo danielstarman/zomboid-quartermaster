@@ -674,6 +674,71 @@ class QMSim(unittest.TestCase):
         self.assertEqual([(r["part"], r["x"]) for r in self.obs()],
                          [("TruckBed", 30), ("GloveBox", 100), ("TruckBed", 30)])
 
+    def test_identical_bag_swap_and_unchanged_bag_reopen_are_observed(self):
+        from zqm_ledger import Ledger
+        self.lua("""
+            local function duffel()
+                return SIM.item{ ft = "Base.Bag_DuffelBag", name = "Duffel Bag", bag = "Bag_DuffelBag",
+                    items = { SIM.item{ ft = "Base.Bandage", name = "Bandage" } } }
+            end
+            PICKED = SIM.put(SIM.truckBed, duffel())
+            SPARE = duffel()
+            SIM.show({SIM.truckBed})
+        """)
+        self.poll()
+        self.lua("SIM.show({PICKED.inv})")
+        self.poll()
+        original = self.obs()[-1]
+        bag_key = original["key"]
+        self.assertEqual(self.obs()[0]["bagKeys"], [bag_key])
+        self.assertEqual(original["bagKeys"], [])
+        self.lua("""
+            SIM.show({SIM.truckBed})
+            SIM.put(SIM.player.inv, SIM.take(SIM.truckBed, PICKED))
+            SIM.put(SIM.truckBed, SPARE)
+        """)
+        self.poll()
+        replacement = self.obs()[-1]
+        self.assertEqual(replacement["key"], "v:s12:TruckBed")
+        self.assertEqual(replacement["items"], self.obs()[0]["items"])
+        self.assertEqual(replacement["bagKeys"], [self.lua("return 'i:' .. tostring(SPARE:getID())")])
+        self.assertEqual(self.lua("return SPARE.inv.reads"), 0)
+
+        sid = self.lua("return ZQM.saveId()")
+        with tempfile.TemporaryDirectory() as d:
+            ledger = Ledger(d, sid)
+
+            def refresh():
+                with open(ledger.path, "w", encoding="utf-8") as f:
+                    f.write(self.fs("zqm_obs_%s.log" % sid))
+                ledger.refresh()
+
+            refresh()
+            self.assertNotIn(bag_key, ledger.containers)
+            self.lua("""
+                SIM.take(SIM.truckBed, SPARE)
+                SIM.put(SIM.truckBed, SIM.take(SIM.player.inv, PICKED))
+                SIM.show({PICKED.inv})
+            """)
+            self.poll(2)
+            refresh()
+            same_bag = [r for r in self.obs() if r["key"] == bag_key]
+            self.assertEqual(len(same_bag), 2)
+            self.assertEqual(same_bag[-1]["items"], original["items"])
+            self.assertEqual(ledger.containers[bag_key]["inside"], "v:s12:TruckBed")
+            self.assertGreater(ledger.containers[bag_key]["t"], original["t"])
+
+            # Unchanged contents must also be recorded when the open bag's placement changes.
+            self.lua("""
+                SIM.take(SIM.truckBed, PICKED)
+                PICKED.worldItem = { getSquare = function() return SIM.kitchen end }
+            """)
+            self.poll()
+            refresh()
+            self.assertEqual(ledger.containers[bag_key]["x"], 12)
+            self.assertNotIn("inside", ledger.containers[bag_key])
+            self.assertNotIn("vehicle", ledger.containers[bag_key])
+
     def test_carried_bags_are_not_ledger_containers(self):
         self.lua("SIM.show({SIM.backpack.inv})")
         self.poll(4)

@@ -202,7 +202,7 @@ end
 
 ---------------------------------------------------------------- observations
 -- Record what a player's loot panel showed. `view` is ZQM.lootView(...) output (from the client in MP).
--- Append content changes and vehicle movement; the MCP keeps the latest contents per key.
+-- Append content and location changes, plus reopened bags that may have been pruned by the ledger.
 -- A `flush` view (a container the player just stopped looking at, or just moved items in/out of) is logged but
 -- does not replace the player's latest loot view.
 function Q.recordView(player, view, t)
@@ -217,7 +217,9 @@ function Q.recordView(player, view, t)
     for _, snap in ipairs(view.selected) do
         if type(snap) == "table" and type(snap.key) == "string" then
             local vehiclePos = Q.vehiclePositionKey(snap)
-            if Q.lastSig[snap.key] ~= snap.sig or (vehiclePos and Q.lastVehiclePos[snap.vehicle] ~= vehiclePos) then
+            local reopenedBag = snap.kind == "bag" and view.reopenedBag == true and not view.flush
+            if reopenedBag or Q.lastSig[snap.key] ~= snap.sig
+                or (vehiclePos and Q.lastVehiclePos[snap.vehicle] ~= vehiclePos) then
                 Q.lastSig[snap.key] = snap.sig
                 if vehiclePos then Q.lastVehiclePos[snap.vehicle] = vehiclePos end
                 local rec = {}

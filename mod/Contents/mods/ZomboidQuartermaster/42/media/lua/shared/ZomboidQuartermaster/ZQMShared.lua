@@ -84,6 +84,11 @@ local function vehicleId(veh)
 end
 Q.vehicleId = vehicleId
 
+local function bagKey(item)
+    local id = item:getID()
+    if type(id) == "number" then return "i:" .. tostring(id) end
+end
+
 -- Identity + location of a container, or nil when it is carried by a character (or unknown).
 -- kinds: world (furniture/crate/fridge...), vehicle (trunk/glovebox/seat), bag (a bag/box item that is not carried)
 function Q.containerInfo(c, depth)
@@ -107,8 +112,9 @@ function Q.containerInfo(c, depth)
 
     local holder = try(function() return c:getContainingItem() end)
     if holder then
-        local id = try(function() return holder:getID() end)
-        local info = { kind = "bag", ctype = ctype, key = "i:" .. tostring(id),
+        local key = bagKey(holder)
+        if not key then return nil end
+        local info = { kind = "bag", ctype = ctype, key = key,
                        bag = try(function() return holder:getFullType() end),
                        name = try(function() return holder:getDisplayName() end) }
         local wi = try(function() return holder:getWorldItem() end)
@@ -256,8 +262,8 @@ local function partsKey(parts)
     return parts and ZQMJson.encode(parts) or ""
 end
 
-local function addItem(groups, order, item, player)
-    if Q.isHidden(item) then return end
+local function addItem(groups, order, item, player, bagKeys)
+    if not item or Q.isHidden(item) then return end
     local ft = try(function() return item:getFullType() end) or "?"
     local name = try(function() return item:getDisplayName() end) or ft
     local fl = Q.fluidInfo(item, player)
@@ -267,13 +273,14 @@ local function addItem(groups, order, item, player)
     local key = Q.itemKey(ft, name) .. (fl and ("|" .. fl.label .. (fl.tainted and "|tainted" or "")) or "")
     if parts then key = key .. "|" .. partsKey(parts) end
     local g = groups[key]
+    local isBag = (bagKeys or not g) and item:IsInventoryContainer()
+    if bagKeys and isBag then bagKeys[#bagKeys + 1] = bagKey(item) end
     if not g then
         g = { ft = ft, name = name,
               cat = try(function() return item:getDisplayCategory() end) or try(function() return item:getCategory() end),
-              n = 0, w = 0, parts = parts }
+              n = 0, w = 0, parts = parts, bag = isBag and true or nil }
         groups[key] = g
         order[#order + 1] = key
-        if try(function() return item:IsInventoryContainer() end) then g.bag = true end
         if fl then
             g.fluid = fl.label
             if fl.tainted then g.tainted = 0 end
@@ -344,9 +351,9 @@ local function finishGroups(groups, order)
 end
 
 -- Summarize a Java list of InventoryItems. `player` (optional) adds read/recipe status.
-function Q.summarizeItems(list, player)
+function Q.summarizeItems(list, player, bagKeys)
     local groups, order = {}, {}
-    each(list, function(item) addItem(groups, order, item, player) end)
+    each(list, function(item) addItem(groups, order, item, player, bagKeys) end)
     return finishGroups(groups, order)
 end
 
@@ -384,16 +391,29 @@ end
 ---------------------------------------------------------------- container snapshots
 function Q.vehiclePositionKey(info)
     if type(info.vehicle) ~= "string" then return nil end
-    return string.format("|v:%s:%s:%s:%s:%s", info.vehicle,
-        tostring(info.x), tostring(info.y), tostring(info.z), tostring(info.zone or ""))
+    return ZQMJson.encode({ vehicle = info.vehicle, x = info.x, y = info.y, z = info.z,
+        room = info.room, building = info.building, zone = info.zone })
+end
+
+function Q.containerPositionKey(info)
+    if info.kind ~= "bag" then return Q.vehiclePositionKey(info) end
+    return ZQMJson.encode({ inside = info.inside, vehicle = info.vehicle, part = info.part,
+        x = info.x, y = info.y, z = info.z, room = info.room, building = info.building, zone = info.zone })
 end
 
 -- One snapshot of a (non-floor) container the player is looking at. nil when not recordable.
 function Q.snapshotContainer(c, player, info)
     info = info or Q.containerInfo(c)
     if not info then return nil end
-    info.items = Q.summarizeItems(try(function() return c:getItems() end), player)
-    info.sig = Q.signature(info.items) .. (Q.vehiclePositionKey(info) or "")
+    local items = c:getItems()
+    local bagKeys = items and ZQMJson.array() or nil
+    info.items = Q.summarizeItems(items, player, bagKeys)
+    if bagKeys then
+        table.sort(bagKeys)
+        info.bagKeys = bagKeys
+    end
+    info.sig = Q.signature(info.items) .. "|" .. (Q.containerPositionKey(info) or "")
+        .. "|" .. (bagKeys and table.concat(bagKeys, ",") or "")
     return info
 end
 

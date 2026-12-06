@@ -24,6 +24,9 @@ STATUS_FILE = "zqm_status.json"
 TAG_KINDS = ("base", "stash", "building", "poi", "area")
 STOCK_KINDS = ("base", "stash")           # tags whose containers count as "stock at base"
 DEFAULT_RADIUS = 30
+COORD_FIELDS = ("x", "y", "z")
+LOCATION_FIELDS = ("room", "building", "zone")
+VEHICLE_FIELDS = ("vehicle", "part")
 
 
 class LedgerError(Exception):
@@ -104,6 +107,14 @@ def _bag_parent(rec):
     return None
 
 
+def _copy_fields(dst, src, fields):
+    for field in fields:
+        if field in src:
+            dst[field] = src[field]
+        else:
+            dst.pop(field, None)
+
+
 def dist(ax, ay, bx, by):
     try:
         return math.hypot(float(ax) - float(bx), float(ay) - float(by))
@@ -152,13 +163,21 @@ class Ledger(object):
             self._bags_inside.setdefault(parent, set()).add(key)
         self.containers[key] = rec
 
-    def _prune_missing_bags(self, key, items):
+    def _prune_missing_bags(self, rec):
+        key = rec["key"]
         children = self._bags_inside.get(key)
         if not children:
             return
-        present = {it["ft"] for it in items if isinstance(it, dict) and isinstance(it.get("ft"), str)}
-        missing = {bag for bag in children if isinstance(self.containers[bag].get("bag"), str)
-                   and self.containers[bag]["bag"] not in present}
+        if "bagKeys" in rec:
+            present = rec["bagKeys"]
+            if not isinstance(present, list) or not all(isinstance(bag, str) for bag in present):
+                return
+            missing = children.difference(present)
+        else:
+            items = rec["items"]
+            present_types = {it["ft"] for it in items if isinstance(it, dict) and isinstance(it.get("ft"), str)}
+            missing = {bag for bag in children if isinstance(self.containers[bag].get("bag"), str)
+                       and self.containers[bag]["bag"] not in present_types}
         children.difference_update(missing)
         if not children:
             del self._bags_inside[key]
@@ -167,6 +186,25 @@ class Ledger(object):
             bag = missing.pop()
             self.containers.pop(bag, None)
             missing.update(self._bags_inside.pop(bag, ()))
+
+    def _relocate_contents(self, rec):
+        coords = COORD_FIELDS if all(rec.get(k) is not None for k in COORD_FIELDS) else ()
+        vehicle = rec.get("vehicle")
+        if vehicle is not None and coords:
+            for other in self.containers.values():
+                if other is not rec and other.get("vehicle") == vehicle:
+                    _copy_fields(other, rec, coords + LOCATION_FIELDS)
+
+        key = rec["key"]
+        pending = list(self._bags_inside.get(key, ()))
+        visited = {key}
+        while pending:
+            child = pending.pop()
+            if child in visited:
+                continue
+            visited.add(child)
+            _copy_fields(self.containers[child], rec, coords + LOCATION_FIELDS + VEHICLE_FIELDS)
+            pending.extend(self._bags_inside.get(child, ()))
 
     def refresh(self):
         try:
@@ -200,7 +238,7 @@ class Ledger(object):
                 self.bad_lines += 1
                 continue
             if isinstance(rec.get("items"), list):
-                self._prune_missing_bags(rec["key"], rec["items"])
+                self._prune_missing_bags(rec)
             else:
                 rec["items"] = []
             self.records += 1
@@ -211,15 +249,7 @@ class Ledger(object):
                 self.containers.pop(rec["key"], None)   # floor squares only matter while something lies there
             else:
                 self._store_container(rec)
-                vehicle = rec.get("vehicle")
-                if vehicle is not None and all(rec.get(k) is not None for k in ("x", "y", "z")):
-                    loc = {k: rec[k] for k in ("x", "y", "z", "room", "building", "zone") if k in rec}
-                    for other in self.containers.values():
-                        if other is not rec and other.get("vehicle") == vehicle:
-                            for k in ("room", "building", "zone"):
-                                if k not in loc:
-                                    other.pop(k, None)
-                            other.update(loc)
+                self._relocate_contents(rec)
         return n
 
 

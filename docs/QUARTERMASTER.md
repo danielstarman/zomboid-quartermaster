@@ -122,6 +122,7 @@ flowchart LR
   ledger the latest line per key wins, and an empty floor square drops out. Interacting with a previously moved
   vehicle updates the location of its already-observed parts and bags, without refreshing their contents or timestamps.
   Reopening a vehicle part in multiplayer resends its view so the server can see moves reported by different clients.
+  Reopening a bag records it again even if its contents are unchanged, so a previously removed bag can return.
 - **Quick drop-offs.** After you close the panel or switch tabs, the container you were looking at stays watched for
   about 2 s (8 s in multiplayer). The same happens after you move items into or out of a container with the vanilla
   transfer action, even by dragging them onto its loot-panel button. A last-second change is still recorded. The
@@ -133,8 +134,10 @@ flowchart LR
   - `i:<itemId>`: a bag on the floor or inside another container.
   - `f:x,y,z`: the floor.
 
-  Bags the player carries are part of the inventory, not the ledger. If a re-observed container no longer has any
-  bag of the recorded type, the ledger removes that bag and its nested contents from the old location.
+  Bags the player carries are part of the inventory, not the ledger. A container observation lists its direct
+  `bagKeys` without reading those bags. When a previously observed bag is no longer present, the ledger removes
+  it and any nested bags from the old location. Older logs compare bag types when IDs are unavailable. Observing
+  a moved bag updates the location of any still-known nested bags without re-reading them.
 - **Item groups.** Items are grouped by fullType and display name, as the vanilla inventory list does, so VHS tapes,
   CDs and titled books that share one fullType (`Base.VHS_Retail`) stay apart. Empty inventories and containers
   report `items: []`. Weapons with mounted attachments include a `parts` array of display names in item groups and

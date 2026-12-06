@@ -49,7 +49,8 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-_FULL_TYPE = re.compile(r"[\w-]+\.[\w-]+")
+_FULL_TYPE = re.compile(r"[A-Za-z][\w-]*\.[\w-]+")
+_AMMO_CATEGORIES = {"ammo", "ammunition", "wepammo", "wepammomag"}
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _WORDS = re.compile(r"[^\W\d_]+|\d+")
 _VOLUME = re.compile(r"(?:\d+|(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3}))")
@@ -79,7 +80,7 @@ def item_matches(item, toks):
     cat = str(item.get("cat") or "")
     words = set(_words(" ".join((str(item.get("name") or ""), cat, str(item.get("fluid") or "")))))
     # A broad gun name shouldn't match ammunition solely through its internal ID (e.g. ShotgunShells).
-    if len(toks) != 1 or cat.casefold() not in ("ammo", "ammunition"):
+    if len(toks) != 1 or cat.casefold() not in _AMMO_CATEGORIES:
         words.update(_words(ft))
     plurals = {_plural(w) for w in words}
     return all(t in words or t in plurals or _plural(t) in words for t in toks)
@@ -94,6 +95,13 @@ def entry_matches(entry, item):
 def item_key(it):
     """Identity of "the same item": fullType plus display name (VHS tapes, CDs and titled books share a fullType)."""
     return (it.get("ft"), it.get("name") or it.get("ft"))
+
+
+def _bag_parent(rec):
+    parent = rec.get("inside")
+    if rec.get("kind") == "bag" and isinstance(parent, str) and parent != rec["key"]:
+        return parent
+    return None
 
 
 def dist(ax, ay, bx, by):
@@ -123,11 +131,42 @@ class Ledger(object):
         self.save_id = save_id
         self.path = os.path.join(lua_dir, OBS_FILE.format(save=save_id))
         self.containers = {}
+        self._bags_inside = {}               # parent key -> known direct child bag keys
         self.offset = 0
         self.records = 0
         self.bad_lines = 0
         self.last_t = None
         self.last_wh = None
+
+    def _store_container(self, rec):
+        key = rec["key"]
+        previous = self.containers.get(key)
+        old_parent = _bag_parent(previous) if previous else None
+        parent = _bag_parent(rec)
+        if old_parent is not None and old_parent != parent:
+            siblings = self._bags_inside[old_parent]
+            siblings.remove(key)
+            if not siblings:
+                del self._bags_inside[old_parent]
+        if parent is not None:
+            self._bags_inside.setdefault(parent, set()).add(key)
+        self.containers[key] = rec
+
+    def _prune_missing_bags(self, key, items):
+        children = self._bags_inside.get(key)
+        if not children:
+            return
+        present = {it["ft"] for it in items if isinstance(it, dict) and isinstance(it.get("ft"), str)}
+        missing = {bag for bag in children if isinstance(self.containers[bag].get("bag"), str)
+                   and self.containers[bag]["bag"] not in present}
+        children.difference_update(missing)
+        if not children:
+            del self._bags_inside[key]
+        # A bag no longer in this container takes all its nested bags out of the ledger too.
+        while missing:
+            bag = missing.pop()
+            self.containers.pop(bag, None)
+            missing.update(self._bags_inside.pop(bag, ()))
 
     def refresh(self):
         try:
@@ -136,6 +175,7 @@ class Ledger(object):
             return 0
         if size < self.offset:                 # truncated / replaced: start over
             self.containers, self.offset, self.records = {}, 0, 0
+            self._bags_inside.clear()
         if size == self.offset:
             return 0
         with open(self.path, "rb") as f:
@@ -159,7 +199,9 @@ class Ledger(object):
             if not isinstance(rec, dict) or not isinstance(rec.get("key"), str):
                 self.bad_lines += 1
                 continue
-            if not isinstance(rec.get("items"), list):
+            if isinstance(rec.get("items"), list):
+                self._prune_missing_bags(rec["key"], rec["items"])
+            else:
                 rec["items"] = []
             self.records += 1
             n += 1
@@ -168,12 +210,15 @@ class Ledger(object):
             if rec.get("kind") == "floor" and not rec["items"]:
                 self.containers.pop(rec["key"], None)   # floor squares only matter while something lies there
             else:
-                self.containers[rec["key"]] = rec
+                self._store_container(rec)
                 vehicle = rec.get("vehicle")
                 if vehicle is not None and all(rec.get(k) is not None for k in ("x", "y", "z")):
-                    loc = {k: rec[k] for k in ("x", "y", "z", "zone") if k in rec}
+                    loc = {k: rec[k] for k in ("x", "y", "z", "room", "building", "zone") if k in rec}
                     for other in self.containers.values():
                         if other is not rec and other.get("vehicle") == vehicle:
+                            for k in ("room", "building", "zone"):
+                                if k not in loc:
+                                    other.pop(k, None)
                             other.update(loc)
         return n
 
@@ -367,12 +412,16 @@ class Quartermaster(object):
         for r in self._scope(tag, origin, radius):
             if not include_bases and self.tags_for(r, STOCK_KINDS):
                 continue
+            seen_here = set()
             for it in r.get("items") or []:
                 if item_matches(it, toks):
                     hits.append((r, it))
-                    t = totals.setdefault(item_key(it), {"ft": it.get("ft"), "name": it.get("name"), "n": 0, "places": 0})
+                    key = item_key(it)
+                    t = totals.setdefault(key, {"ft": it.get("ft"), "name": it.get("name"), "n": 0, "places": 0})
                     t["n"] += int(it.get("n") or 0)
-                    t["places"] += 1
+                    if key not in seen_here:
+                        t["places"] += 1
+                        seen_here.add(key)
         rows = []
         for r, it in hits:
             row = _item_out(it)
@@ -393,6 +442,7 @@ class Quartermaster(object):
         toks = tokens(query)
         agg = {}
         for r in recs:
+            seen_here = set()
             for it in r.get("items") or []:
                 if toks and not item_matches(it, toks):
                     continue
@@ -406,7 +456,9 @@ class Quartermaster(object):
                     if it.get("fluid"):
                         a["fluid"] = it["fluid"]
                 a["n"] += int(it.get("n") or 0)
-                a["containers"] += 1
+                if key not in seen_here:
+                    a["containers"] += 1
+                    seen_here.add(key)
                 if it.get("uses") is not None:
                     a["uses"] = a.get("uses", 0) + it["uses"]
                 for k in ("fluidAmt", "fluidCap"):

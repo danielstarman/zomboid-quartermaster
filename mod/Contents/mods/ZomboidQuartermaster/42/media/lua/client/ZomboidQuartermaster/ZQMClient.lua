@@ -128,6 +128,8 @@ function C.pollPlayer(num, player)
     end
     local snap = view.selected[1]
     local vehiclePos = snap and Q.vehiclePositionKey(snap)
+    -- In MP a different client can move the vehicle without changing this client's last sent view.
+    if vehiclePos and c ~= st.c and isClient() then st.sent = nil end
     if #view.selected == 1 and snap.kind ~= "floor" then
         st.c, st.key, st.vehiclePos = c, snap.key, vehiclePos
     else

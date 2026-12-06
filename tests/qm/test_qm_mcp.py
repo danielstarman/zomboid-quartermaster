@@ -278,32 +278,84 @@ class TestLedger(Base):
         seed_world(self.dir)
         seat, bag, glove, other = "v:s12:SeatRearLeft", "i:63", "v:s12:GloveBox", "v:s13:TruckBed"
         append_obs(self.dir,
-                   obs_line(seat, [], kind="vehicle", vehicle="s12", part="SeatRearLeft",
-                            x=130, y=100, zone="ParkingStall", t=1),
+                   obs_line(seat, [item("Base.Bag_DuffelBag", "Duffel Bag", 1)], kind="vehicle", vehicle="s12",
+                            part="SeatRearLeft", x=130, y=100, room="garage", building="b1", zone="ParkingStall", t=1),
                    obs_line(bag, [item("Base.Bandage", "Bandage", 3)], kind="bag", vehicle="s12", inside=seat,
-                            x=130, y=100, zone="ParkingStall", t=2),
+                            bag="Base.Bag_DuffelBag", x=130, y=100, room="garage", building="b1", zone="ParkingStall", t=2),
                    obs_line(other, [], kind="vehicle", vehicle="s13", x=130, y=100, zone="ParkingStall"))
         qm = Quartermaster(self.dir)
         led = qm.ledger()
         keys = set(led.containers)
         append_obs(self.dir, obs_line(glove, [], kind="vehicle", vehicle="s12", part="GloveBox",
-                                     x=190, y=120, z=1, zone="TownZone"))
+                                     x=190, y=120, z=1, room="warehouse", building="b2", zone="TownZone"))
         self.assertEqual(led.refresh(), 1)
         self.assertEqual(set(led.containers), keys | {glove})
         for key in (seat, bag, glove, "v:s12:TruckBed"):
             rec = led.containers[key]
-            self.assertEqual((rec["x"], rec["y"], rec["z"], rec["zone"]), (190, 120, 1, "TownZone"))
+            self.assertEqual(tuple(rec[k] for k in ("x", "y", "z", "room", "building", "zone")),
+                             (190, 120, 1, "warehouse", "b2", "TownZone"))
         self.assertEqual((led.containers[seat]["t"], led.containers[bag]["t"]), (1, 2))
         self.assertEqual(led.containers[bag]["inside"], seat)
         self.assertEqual(led.containers[bag]["items"][0]["n"], 3)
         self.assertEqual(led.containers[other]["x"], 130)
         self.assertEqual(led.containers["w:101,100,0:crate:1:0"]["x"], 101)
 
-        append_obs(self.dir, obs_line(bag, [], kind="bag", vehicle="s12", inside=seat, x=175, y=0))
+        append_obs(self.dir, obs_line(bag, [], kind="bag", vehicle="s12", inside=seat, bag="Base.Bag_DuffelBag",
+                                     x=175, y=0))
         self.assertEqual(led.refresh(), 1)
-        self.assertEqual((led.containers[seat]["x"], led.containers[seat]["y"], led.containers[seat]["z"],
-                          led.containers[seat]["zone"]), (175, 0, 0, "TownZone"))
+        for key in (seat, bag, glove, "v:s12:TruckBed"):
+            rec = led.containers[key]
+            self.assertEqual((rec["x"], rec["y"], rec["z"]), (175, 0, 0))
+            self.assertTrue({"room", "building", "zone"}.isdisjoint(rec))
+        self.assertEqual(led.containers[other]["zone"], "ParkingStall")
         self.assertEqual(Quartermaster(self.dir).ledger().containers, led.containers)
+
+    def test_vehicle_bag_pickup_prunes_contents_only_when_its_type_is_absent(self):
+        seed_world(self.dir)
+        bed, duffel, pouch, moved = "v:s12:TruckBed", "i:61", "i:62", "i:63"
+        bags = [item("Base.Bag_DuffelBag", "Duffel Bag", 1)]
+        append_obs(self.dir,
+                   obs_line(duffel, [item("Base.Bag_Pouch", "Pouch", 1)], kind="bag", vehicle="s12",
+                            inside=bed, bag="Base.Bag_DuffelBag"),
+                   obs_line(pouch, [item("Base.Bandage", "Bandage", 3)], kind="bag", vehicle="s12",
+                            inside=duffel, bag="Base.Bag_Pouch"),
+                   obs_line(moved, [], kind="bag", vehicle="s12", inside=bed, bag="Base.Bag_DuffelBag"),
+                   obs_line(bed, bags, kind="vehicle", vehicle="s12", x=130, y=100))
+        qm = Quartermaster(self.dir)
+        self.assertTrue({duffel, pouch, moved} <= set(qm.ledger().containers))
+
+        append_obs(self.dir,
+                   obs_line(moved, [], kind="bag", bag="Base.Bag_DuffelBag", x=100, y=100),
+                   obs_line(bed, [], kind="vehicle", vehicle="s12", x=130, y=100),
+                   obs_line("v:s12:GloveBox", [], kind="vehicle", vehicle="s12", x=200, y=200))
+        led = qm.ledger()
+        self.assertTrue({duffel, pouch}.isdisjoint(led.containers))
+        self.assertEqual(led.containers[moved]["x"], 100)
+        self.assertEqual(led.containers[bed]["x"], 200)
+        self.assertEqual(Quartermaster(self.dir).ledger().containers, led.containers)
+
+    def test_find_and_stock_count_distinct_containers_per_item(self):
+        seed_world(self.dir)
+        shotgun = ("Base.Shotgun", "JS-2000 Shotgun")
+        cans = [
+            item("Base.PetrolCan", "Gas Can", 1, fluid="Water"),
+            item("Base.PetrolCan", "Gas Can", 1, fluid="Water", tainted=1),
+            item("Base.PetrolCan", "Gas Can", 1, fluid="empty"),
+        ]
+        append_obs(self.dir, obs_line("w:105,100,0:crate:1:0", [
+            item(*shotgun, 1, parts=["Red Dot Sight"]), item(*shotgun, 1, parts=["Fiberglass Stock"]), *cans,
+        ], x=105, y=100))
+        qm = Quartermaster(self.dir)
+        qm.tag_set("Home", kind="base", radius=10)
+        found = qm.find("shotgun")
+        self.assertEqual(found["totals"], [{"ft": shotgun[0], "name": shotgun[1], "n": 2, "places": 1}])
+        self.assertEqual(len(found["results"]), 2)
+        stock = qm.stock(query="shotgun")["items"][0]
+        self.assertEqual((stock["n"], stock["containers"]), (2, 1))
+        found = qm.find("gas can")["totals"][0]
+        self.assertEqual((found["n"], found["places"]), (3, 1))
+        stock = {r["fluid"]: (r["n"], r["containers"]) for r in qm.stock(query="gas can")["items"]}
+        self.assertEqual(stock, {"Water": (2, 1), "empty": (1, 1)})
 
     def test_forget_until_seen_again(self):
         seed_world(self.dir)
@@ -381,7 +433,11 @@ class TestShoppingAndTags(Base):
             item("Base.NailsBox", "Box of Nails", 1),
             item("Base.PetrolCan", "Gas Can", 1, fluid="Petrol"),
             item("Base.JerryCan", "Jerrycan of Gas", 1),
-            item("Base.ShotgunShells", "12g Round", 6, cat="Ammo"),
+            item("Base.ShotgunShells", "12g Round", 6, cat="WepAmmo"),
+            item("Example.ShotgunMagazine", "12g Magazine", 1, cat="WepAmmoMag"),
+            item("Base.556Bullets", "5.56x45mm Round", 4, cat="Ammo"),
+            item("Base.556Box", "Box of Rifle Rounds", 1, cat="Ammo"),
+            item("Base.Bullets44", ".44 Magnum Round", 3, cat="Ammunition"),
             item("Base.Shotgun", "JS-2000 Shotgun", 1, cat="Weapon", parts=["Red Dot Sight"]),
         ]
         append_obs(self.dir, obs_line("w:105,100,0:crate:1:0", items, x=105, y=100))
@@ -399,6 +455,9 @@ class TestShoppingAndTags(Base):
             "shotgun": {"Base.Shotgun"},
             "shotgun shells": {"Base.ShotgunShells"},
             "Base.ShotgunShells": {"Base.ShotgunShells"},
+            "5.56x45mm": {"Base.556Bullets"},
+            ".44": {"Base.Bullets44"},
+            "Base.556Bullets": {"Base.556Bullets"},
         }
         for q, fts in expected.items():
             with self.subTest(query=q):
@@ -409,7 +468,8 @@ class TestShoppingAndTags(Base):
             self.assertEqual((rows[q]["atBases"], rows[q]["carried"]), (0, 0))
         for q, counts in {"nails": (501, 1), "boxes nail": (1, 1), "BASE.NAILS": (500, 0), "gas can": (2, 2),
                           "gas can petrol": (1, 1),
-                          "shotgun": (1, 1), "Base.ShotgunShells": (6, 6)}.items():
+                          "shotgun": (1, 1), "Base.ShotgunShells": (6, 6), "5.56x45mm": (4, 4),
+                          ".44": (3, 3), "Base.556Bullets": (4, 4)}.items():
             self.assertEqual((rows[q]["atBases"], rows[q]["carried"]), counts)
         self.assertEqual(qm.find("shotgun")["results"][0]["parts"], ["Red Dot Sight"])
 

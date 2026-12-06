@@ -50,9 +50,9 @@ never merges with an empty one. Fluid names are searchable (`qm_find whiskey`).
 
 Search and shopping-list entries match whole words, split at punctuation, underscores, letter/digit and camel-case
 boundaries. Simple plurals match in either direction (`nail`/`nails`, `box`/`boxes`), but volume numbers stay exact
-(`electrical i` is not `electrical ii`). Use a fullType like `Base.Nails` to match exactly. A single word like
-`shotgun` won't match ammo solely because it's in the ammo's internal name; use its display name (`12g round`)
-or exact fullType (`Base.ShotgunShells`) instead.
+(`electrical i` is not `electrical ii`). Use a fullType like `Base.Nails` to match exactly; calibers such as `.44`
+and `5.56x45mm` are ordinary queries. A single word like `shotgun` won't match ammo solely because it's in the
+ammo's internal name; use its display name (`12g round`) or exact fullType (`Base.ShotgunShells`) instead.
 
 `qm_player.body.wounds` is present only when there are visible wounds or treatments. It lists body parts by `part`
 with true-only flags such as `scratched`, `cut` (lacerated), `bleeding`, `fractured`, `bandaged` and `bandageDirty`.
@@ -121,6 +121,7 @@ flowchart LR
   and part), the grouped items, the wall time and the world hours. Identical views aren't written again. In the
   ledger the latest line per key wins, and an empty floor square drops out. Interacting with a previously moved
   vehicle updates the location of its already-observed parts and bags, without refreshing their contents or timestamps.
+  Reopening a vehicle part in multiplayer resends its view so the server can see moves reported by different clients.
 - **Quick drop-offs.** After you close the panel or switch tabs, the container you were looking at stays watched for
   about 2 s (8 s in multiplayer). The same happens after you move items into or out of a container with the vanilla
   transfer action, even by dragging them onto its loot-panel button. A last-second change is still recorded. The
@@ -132,12 +133,14 @@ flowchart LR
   - `i:<itemId>`: a bag on the floor or inside another container.
   - `f:x,y,z`: the floor.
 
-  Bags the player carries are part of the inventory, not the ledger.
+  Bags the player carries are part of the inventory, not the ledger. If a re-observed container no longer has any
+  bag of the recorded type, the ledger removes that bag and its nested contents from the old location.
 - **Item groups.** Items are grouped by fullType and display name, as the vanilla inventory list does, so VHS tapes,
   CDs and titled books that share one fullType (`Base.VHS_Retail`) stay apart. Empty inventories and containers
   report `items: []`. Weapons with mounted attachments include a `parts` array of display names in item groups and
   equipment details; different attachment sets stay in separate groups. Stock, base and carried totals still count
-  weapons by item type/name. Each group carries a count and category, plus condition (minimum, broken count),
+  weapons by item type/name. Find and stock container counts count each container once per total, even when it has
+  multiple matching groups. Each group carries a count and category, plus condition (minimum, broken count),
   drainable uses, food freshness counts (`rotten`, `stale` as on the food tooltip, `frozen`), ammo, skill-book
   levels and pages, and recipe counts. Recipe magazines and schematics are `read` only when all recipes they teach
   are known, even if another copy of the same fullType was read before.

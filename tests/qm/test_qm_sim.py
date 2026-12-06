@@ -632,6 +632,48 @@ class QMSim(unittest.TestCase):
                           ("TruckBed", 100, 150, 1)])
         self.assertEqual(self.lua("return UNOPENED.reads"), 0)
 
+    def test_mp_vehicle_reopen_resends_after_another_client_reports_movement(self):
+        self.lua("""
+            isClient = function() return true end
+            local player, client = SIM.player, ZQMClient
+            local original = SIM.truck:getSquare()
+            local moved = SIM.square(100, 150, 0, nil, nil, "TownZone")
+            local glove = SIM.vehiclePart(SIM.truck, "GloveBox", "GloveBox", {})
+            local function poll(container)
+                SIM.show({container})
+                for _ = 1, client.STABLE_MP + 1 do client.pollPlayer(0, player) end
+            end
+            local function deliver()
+                for _, command in ipairs(SIM.sent) do
+                    SIM.fire("OnClientCommand", command.module, command.cmd, player, command.args)
+                end
+                SIM.sent = {}
+            end
+            poll(SIM.truckBed)
+            assert(#SIM.sent == 1)
+            deliver()
+            SIM.hide()
+            client.pollPlayer(0, player)
+
+            SIM.truck.getSquare = function() return moved end
+            local otherView = { open = true, selected = { ZQM.snapshotContainer(glove, player) } }
+            local otherPlayer = SIM.newPlayer("other-survivor", 100, 150, 0)
+            SIM.fire("OnClientCommand", "zqm", "obs", otherPlayer,
+                { id = 1, i = 1, n = 1, part = ZQMJson.encode(otherView) })
+
+            SIM.truck.getSquare = function() return original end
+            poll(SIM.truckBed)
+            assert(#SIM.sent == 1)
+            deliver()
+            SIM.hide()
+            client.pollPlayer(0, player)
+            poll(SIM.truckBed)
+            assert(#SIM.sent == 1)
+            deliver()
+        """)
+        self.assertEqual([(r["part"], r["x"]) for r in self.obs()],
+                         [("TruckBed", 30), ("GloveBox", 100), ("TruckBed", 30)])
+
     def test_carried_bags_are_not_ledger_containers(self):
         self.lua("SIM.show({SIM.backpack.inv})")
         self.poll(4)
